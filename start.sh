@@ -11,7 +11,7 @@ mkdir -p "$(dirname "$DB_PATH")"
 
 if [ ! -x "$PGD_BIN" ]; then
   echo "error: blood-pg binary not found at $PGD_BIN" >&2
-  echo "build it first in /Users/hwu/dev/blood-pg via: BLOOD_TOOLCHAIN=0.0.23 ./tools/build.sh" >&2
+  echo "build it first in /Users/hwu/dev/blood-pg via: ./tools/build.sh" >&2
   exit 1
 fi
 
