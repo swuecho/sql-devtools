@@ -1,0 +1,259 @@
+namespace sql_devtools
+
+struct StoreState {
+    pg_url: str,
+    ui_dir: str,
+    steps: Vec<StepDto>,
+    next_id: u64,
+    epoch: u64,
+}
+
+priv fn cors_headers(move resp: http.Response) -> http.Response {
+    resp
+        .with_header("Access-Control-Allow-Origin", "*")
+        .with_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        .with_header("Access-Control-Allow-Headers", "Content-Type")
+}
+
+priv fn json_ok<T: std.Json>(value: T) -> http.Response {
+    cors_headers(http.Response.json(200u16, value))
+}
+
+priv fn json_err(status: u16, code: str, message: str) -> http.Response {
+    cors_headers(http.Response.error_json(status, code, message))
+}
+
+service DevToolsState {
+    fn pg_url() -> str
+    fn ui_dir() -> str
+    fn get_steps() -> Vec<StepDto>
+    fn next_step_info() -> (u64, str)
+    fn push_step(move step: StepDto)
+    fn reset_with(move init_step: StepDto)
+    fn next_epoch() -> u64
+}
+
+priv fn new_store_state(pg_url_init: str, ui_dir_init: str, move init_step: StepDto) -> std.sync.Shared<std.sync.Mutex<StoreState>> {
+    std.sync.Shared.new_mutex<StoreState>(
+        StoreState {
+            pg_url: pg_url_init.clone(),
+            ui_dir: ui_dir_init.clone(),
+            steps: [init_step],
+            next_id: 1u64,
+            epoch: 0u64,
+        }
+    )
+}
+
+layer DevToolsState.Live(pg_url_init: str, ui_dir_init: str, move init_step: StepDto): DevToolsState {
+    let state: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store_state(pg_url_init, ui_dir_init, move init_step)
+
+    fn pg_url() -> str {
+        std.sync.Shared.with_mutex(state, { s => s.pg_url.clone() })
+    }
+
+    fn ui_dir() -> str {
+        std.sync.Shared.with_mutex(state, { s => s.ui_dir.clone() })
+    }
+
+    fn get_steps() -> Vec<StepDto> {
+        std.sync.Shared.with_mutex(state, { s => s.steps.clone() })
+    }
+
+    fn next_step_info() -> (u64, str) {
+        std.sync.Shared.with_mutex(state, { s =>
+            let prev = ""
+            let i = s.steps.len()
+            while i > 0u64 {
+                i -= 1u64
+                if s.steps[i].mark.len() > 0 {
+                    prev = s.steps[i].mark.clone()
+                    break
+                }
+            }
+            (s.next_id, prev)
+        })
+    }
+
+    fn push_step(move step: StepDto) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.steps.push(move step)
+            s.next_id += 1u64
+        })
+    }
+
+    fn reset_with(move init_step: StepDto) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.steps = [init_step]
+            s.next_id = 1u64
+        })
+    }
+
+    fn next_epoch() -> u64 {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.epoch += 1u64
+            s.epoch
+        })
+    }
+}
+
+const ROUTE_HEALTH: u32 = 1u32
+const ROUTE_TIMELINE: u32 = 2u32
+const ROUTE_EXEC: u32 = 3u32
+const ROUTE_STATE: u32 = 4u32
+const ROUTE_DIFF: u32 = 5u32
+const ROUTE_QUERY_AS_OF: u32 = 6u32
+const ROUTE_RESET: u32 = 7u32
+const ROUTE_OPTIONS_API: u32 = 8u32
+const ROUTE_INDEX: u32 = 9u32
+const ROUTE_STATIC: u32 = 10u32
+
+layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/health", ROUTE_HEALTH)?
+        b.add(.Get, "/api/timeline", ROUTE_TIMELINE)?
+        b.add(.Post, "/api/exec", ROUTE_EXEC)?
+        b.add(.Get, "/api/state/{mark}", ROUTE_STATE)?
+        b.add(.Get, "/api/diff/{mark}", ROUTE_DIFF)?
+        b.add(.Post, "/api/query-as-of", ROUTE_QUERY_AS_OF)?
+        b.add(.Post, "/api/reset", ROUTE_RESET)?
+        b.add(.Options, "/api/*rest", ROUTE_OPTIONS_API)?
+        b.add(.Get, "/", ROUTE_INDEX)?
+        b.add(.Get, "/assets/*path", ROUTE_STATIC)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) {
+            return cors_headers(answer)
+        }
+        let route = req.route_id()
+        if route == ROUTE_OPTIONS_API {
+            return cors_headers(http.Response.no_content())
+        }
+        let url = DevToolsState.pg_url()
+        match route {
+            1u32 => {
+                let steps = DevToolsState.get_steps()
+                json_ok(HealthResponse { ok: true, pg_url: url, steps_count: steps.len() })
+            }
+            2u32 => {
+                let steps = DevToolsState.get_steps()
+                let history = try { fetch_history(url)? } catch { DbError { .. } => [] }
+                json_ok(TimelineResponse { steps, history })
+            }
+            3u32 => {
+                let body = try { req.json<ExecRequest>()? } catch {
+                    http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"sql\": \"...\" }")
+                }
+                if body.sql.trim().len() == 0 {
+                    return json_err(400u16, "empty_sql", "SQL statement cannot be empty")
+                }
+                let (step_id, prev_mark) = DevToolsState.next_step_info()
+                let step = try {
+                    exec_step(url, step_id, prev_mark, body.sql, body.label)?
+                } catch {
+                    e => return json_err(500u16, "db_error", e.message)
+                }
+                let reply = step.clone()
+                if step.error.len() == 0 {
+                    DevToolsState.push_step(move step)
+                }
+                json_ok(reply)
+            }
+            4u32 => {
+                let mark = req.param(0u64) ?? "now"
+                let tables = try { fetch_state_as_of(url, mark)? } catch {
+                    e => return json_ok(StateResponse { mark, tables: [], error: e.message })
+                }
+                json_ok(StateResponse { mark, tables, error: "" })
+            }
+            5u32 => {
+                let mark = req.param(0u64) ?? ""
+                if mark.len() == 0 {
+                    return json_err(400u16, "missing_mark", "Mark name is required")
+                }
+                let (table_changes, row_diffs) = try { fetch_diff_vs_head(url, mark)? } catch {
+                    e => return json_ok(DiffResponse { mark, table_changes: [], row_diffs: [], error: e.message })
+                }
+                json_ok(DiffResponse { mark, table_changes, row_diffs, error: "" })
+            }
+            6u32 => {
+                let body = try { req.json<QueryAsOfRequest>()? } catch {
+                    http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\", \"sql\": \"...\" }")
+                }
+                let resp = query_as_of(url, body.mark, body.sql)
+                json_ok(resp)
+            }
+            7u32 => {
+                let body = try { req.json<ResetRequest>()? } catch {
+                    http.Answered { .. } => ResetRequest {}
+                }
+                let ep = DevToolsState.next_epoch()
+                let mark_name = "s${ep}-0"
+                let step = try {
+                    reset_database(url, body.drop_tables, mark_name)?
+                } catch {
+                    e => return json_err(500u16, "reset_error", e.message)
+                }
+                let reply = step.clone()
+                DevToolsState.reset_with(move step)
+                json_ok(ResetResponse { ok: true, step: reply })
+            }
+            9u32 => {
+                let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
+                http.serve_file(root, "/index.html", req)
+            }
+            10u32 => {
+                let p = req.param(0u64) ?? ""
+                let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
+                http.serve_file(root, "/assets/$p", req)
+            }
+            _ => json_err(404u16, "not_found", "Unknown route")
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let pg_url = std.sys.Env.var("PG_URL") ?? "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
+        let ui_dir = std.sys.Env.var("UI_DIR") ?? "ui/dist"
+        let port_str = std.sys.Env.var("PORT") ?? "8787"
+        let port_u64 = std.num.parse_u64(port_str) ?? 8787u64
+        let port: u16 = port_u64.to_u16()
+
+        let init_step = try {
+            reset_database(pg_url, false, "step-0")?
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("Warning: could not initialize baseline mark on $pg_url: ${e.message}")
+                StepDto {
+                    id: 0u64,
+                    mark: "step-0",
+                    label: "@@INIT",
+                    sql: "-- Initial database baseline",
+                    timestamp: "",
+                    duration_ms: 0u64,
+                    error: "",
+                    results: [],
+                    table_changes: [],
+                    row_diffs: [],
+                }
+            }
+        }
+
+        std.sys.Stdio.eprintln("SQL Redux DevTools listening on http://127.0.0.1:$port (blood-pg: $pg_url)")
+        provide { DevToolsState.Live(pg_url, ui_dir, move init_step), App.Server } {
+            let ok = try { http.serve(port)?; true } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("Server I/O error on port $port")
+                    false
+                }
+                e => {
+                    std.sys.Stdio.eprintln("Server route conflict: ${std.text.show(e)}")
+                    false
+                }
+            }
+            if ok { 0u8 } else { 1u8 }
+        }
+    }
+}

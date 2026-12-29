@@ -1,0 +1,83 @@
+export interface QueryResultDto {
+  columns: string[];
+  rows: (string | null)[][];
+  rows_affected: number;
+  command_tag: string;
+}
+
+export interface TableChangeDto {
+  kind: string;
+  name: string;
+  added: number;
+  removed: number;
+  changed: number;
+  structure: string;
+}
+
+export interface RowDiffDto {
+  change: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface TableRowDiffDto {
+  table_name: string;
+  rows: RowDiffDto[];
+}
+
+export interface StepDto {
+  id: number;
+  mark: string;
+  label: string;
+  sql: string;
+  timestamp: string;
+  duration_ms: number;
+  error: string;
+  results: QueryResultDto[];
+  table_changes: TableChangeDto[];
+  row_diffs: TableRowDiffDto[];
+}
+
+export interface HistoryEntryDto {
+  time: string;
+  event: string;
+  mark: string;
+}
+
+export interface TableSnapshotDto {
+  name: string;
+  columns: string[];
+  rows: (string | null)[][];
+  row_count: number;
+}
+
+export interface TimelineResponse {
+  steps: StepDto[];
+  history: HistoryEntryDto[];
+}
+
+export interface StateResponse {
+  mark: string;
+  tables: TableSnapshotDto[];
+  error: string;
+}
+
+export interface DiffResponse {
+  mark: string;
+  table_changes: TableChangeDto[];
+  row_diffs: TableRowDiffDto[];
+  error: string;
+}
+
+export interface QueryAsOfResponse {
+  mark: string;
+  results: QueryResultDto[];
+  duration_ms: number;
+  error: string;
+}
+
+export interface HealthResponse {
+  ok: boolean;
+  pg_url: string;
+  steps_count: number;
+}

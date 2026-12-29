@@ -1,0 +1,146 @@
+namespace sql_devtools
+
+@derive(std.Json, Eq, Show)
+pub struct QueryResultDto {
+    pub columns: Vec<str>,
+    pub rows: Vec<Vec<Option<str>>>,
+    pub rows_affected: i64,
+    pub command_tag: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TableChangeDto {
+    pub kind: str,
+    pub name: str,
+    pub added: i64,
+    pub removed: i64,
+    pub changed: i64,
+    pub structure: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RowDiffDto {
+    pub change: str,
+    pub before: Option<str>,
+    pub after: Option<str>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TableRowDiffDto {
+    pub table_name: str,
+    pub rows: Vec<RowDiffDto>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StepDto {
+    pub id: u64,
+    pub mark: str,
+    pub label: str,
+    pub sql: str,
+    pub timestamp: str,
+    pub duration_ms: u64,
+    pub error: str,
+    pub results: Vec<QueryResultDto>,
+    pub table_changes: Vec<TableChangeDto>,
+    pub row_diffs: Vec<TableRowDiffDto>,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HistoryEntryDto {
+    pub time: str,
+    pub event: str,
+    pub mark: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TableSnapshotDto {
+    pub name: str,
+    pub columns: Vec<str>,
+    pub rows: Vec<Vec<Option<str>>>,
+    pub row_count: u64,
+}
+
+@derive(std.Json)
+pub struct HealthResponse {
+    pub ok: bool,
+    pub pg_url: str,
+    pub steps_count: u64,
+}
+
+@derive(std.Json)
+pub struct TimelineResponse {
+    pub steps: Vec<StepDto>,
+    pub history: Vec<HistoryEntryDto>,
+}
+
+@derive(std.Json)
+pub struct StateResponse {
+    pub mark: str,
+    pub tables: Vec<TableSnapshotDto>,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct DiffResponse {
+    pub mark: str,
+    pub table_changes: Vec<TableChangeDto>,
+    pub row_diffs: Vec<TableRowDiffDto>,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct ExecRequest {
+    pub sql: str,
+    pub label: str = "",
+}
+
+@derive(std.Json)
+pub struct QueryAsOfRequest {
+    pub mark: str,
+    pub sql: str,
+}
+
+@derive(std.Json)
+pub struct QueryAsOfResponse {
+    pub mark: str,
+    pub results: Vec<QueryResultDto>,
+    pub duration_ms: u64,
+    pub error: str,
+}
+
+@derive(Copy, std.Json)
+pub struct ResetRequest {
+    pub drop_tables: bool = true,
+}
+
+@derive(std.Json)
+pub struct ResetResponse {
+    pub ok: bool,
+    pub step: StepDto,
+}
+
+/// Produce a short human-readable action label from a SQL string when no label is supplied.
+pub fn summarize_sql(sql: str) -> str {
+    let lines = sql.lines()
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.len() == 0 || trimmed.starts_with("--") {
+            continue
+        }
+        if trimmed.len() <= 56 {
+            return trimmed
+        }
+        let cut = trimmed.floor_char_boundary(53)
+        return "${trimmed[..cut]}..."
+    }
+    "SQL Statement"
+}
+
+test "summarize_sql picks first non-comment line and truncates cleanly" {
+    assert summarize_sql("-- comment\n\n  INSERT INTO users VALUES (1);") == "INSERT INTO users VALUES (1);"
+    assert summarize_sql("   ") == "SQL Statement"
+    let long_sql = "SELECT id, name, balance, created_at, updated_at, metadata FROM accounts WHERE balance > 100"
+    let s = summarize_sql(long_sql)
+    assert s.ends_with("...")
+    assert s.len() <= 56
+}

@@ -1,0 +1,374 @@
+namespace sql_devtools
+
+pub struct DbError {
+    pub message: str,
+}
+
+priv fn pg_err_text(e: pg.Error) -> str {
+    match e {
+        .Server(s) => {
+            if s.detail.len() > 0 {
+                "${s.message} (${s.code}): ${s.detail}"
+            } else if s.code.len() > 0 {
+                "${s.message} (${s.code})"
+            } else {
+                s.message.clone()
+            }
+        }
+        .Config(m) => "config error: $m"
+        .Io(m) => "io error: $m"
+        .Protocol(m) => "protocol error: $m"
+        .Auth(m) => "auth error: $m"
+        .Tls(m) => "tls error: $m"
+        .Codec(m) => "codec error: $m"
+        .Closed => "connection closed"
+        .Unsupported(m) => "unsupported: $m"
+    }
+}
+
+priv fn cell_to_str(cell: Option<Vec<u8>>) -> Option<str> {
+    match cell {
+        .None => .None
+        .Some(bytes) => {
+            let text = std.text.from_utf8(bytes) ?? "<binary>"
+            .Some(text)
+        }
+    }
+}
+
+priv fn cell_text_or(row: [Option<Vec<u8>>], idx: u64, fallback: str) -> str {
+    if idx >= row.len() {
+        return fallback.clone()
+    }
+    match row[idx] {
+        .None => fallback.clone()
+        .Some(bytes) => std.text.from_utf8_slice(bytes.view_of()) ?? fallback.clone()
+    }
+}
+
+priv fn cell_opt_text(row: [Option<Vec<u8>>], idx: u64) -> Option<str> {
+    if idx >= row.len() {
+        return .None
+    }
+    match row[idx] {
+        .None => .None
+        .Some(bytes) => {
+            let s = std.text.from_utf8_slice(bytes.view_of()) ?? "<binary>"
+            .Some(s)
+        }
+    }
+}
+
+priv fn convert_result(r: pg.QueryResult) -> QueryResultDto {
+    let columns: Vec<str> = []
+    for f in r.fields {
+        columns.push(f.name.clone())
+    }
+    let rows: Vec<Vec<Option<str>>> = []
+    for raw_row in r.rows {
+        let out_row: Vec<Option<str>> = []
+        for cell in raw_row {
+            out_row.push(cell_to_str(cell))
+        }
+        rows.push(move out_row)
+    }
+    QueryResultDto {
+        columns,
+        rows,
+        rows_affected: r.rows_affected,
+        command_tag: r.command_tag.clone(),
+    }
+}
+
+pub fn connect_pg(pg_url: str) -> pg.Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let cfg = try { pg.Config.from_url(pg_url)? } catch { e => fail DbError { message: pg_err_text(e) } }
+    try { pg.connect(cfg)? } catch { e => fail DbError { message: pg_err_text(e) } }
+}
+
+pub fn create_mark(mut conn: pg.Conn, mark: str) -> str needs { std.sys.Net, std.sys.Poll } fails { DbError } {
+    let lit = try { pg.quote_literal(mark)? } catch { e => fail DbError { message: pg_err_text(e) } }
+    let res = try { conn.simple_query("MARK $lit")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    if res.len() > 0 && res[0].rows.len() > 0 {
+        return cell_text_or(res[0].rows[0].view_of(), 0, "")
+    }
+    ""
+}
+
+pub fn fetch_history(pg_url: str) -> Vec<HistoryEntryDto> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+    let res = try { conn.simple_query("SHOW HISTORY ALL")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    let out: Vec<HistoryEntryDto> = []
+    if res.len() == 0 {
+        return out
+    }
+    for row in res[0].rows {
+        let rview = row.view_of()
+        out.push(HistoryEntryDto {
+            time: cell_text_or(rview, 0, ""),
+            event: cell_text_or(rview, 1, ""),
+            mark: cell_text_or(rview, 2, ""),
+        })
+    }
+    out
+}
+
+pub fn fetch_changes_on(mut conn: pg.Conn, since_mark: str) -> (Vec<TableChangeDto>, Vec<TableRowDiffDto>) needs { std.sys.Net, std.sys.Poll } fails { DbError } {
+    let lit = try { pg.quote_literal(since_mark)? } catch { e => fail DbError { message: pg_err_text(e) } }
+    let summary_res = try { conn.simple_query("SHOW CHANGES SINCE MARK $lit")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    let table_changes: Vec<TableChangeDto> = []
+    let row_diffs: Vec<TableRowDiffDto> = []
+
+    if summary_res.len() == 0 {
+        return (table_changes, row_diffs)
+    }
+
+    for row in summary_res[0].rows {
+        let rview = row.view_of()
+        let kind = cell_text_or(rview, 0, "")
+        let name = cell_text_or(rview, 1, "")
+        let added = std.num.parse_i64(cell_text_or(rview, 2, "0")) ?? 0i64
+        let removed = std.num.parse_i64(cell_text_or(rview, 3, "0")) ?? 0i64
+        let changed = std.num.parse_i64(cell_text_or(rview, 4, "0")) ?? 0i64
+        let structure = cell_text_or(rview, 5, "")
+        table_changes.push(TableChangeDto {
+            kind: kind.clone(),
+            name: name.clone(),
+            added,
+            removed,
+            changed,
+            structure,
+        })
+
+        // Fetch row-level before/after JSON diffs for existing modified tables.
+        if kind == "table" && (added > 0i64 || removed > 0i64 || changed > 0i64) {
+            let ident = quote_table_name(name)
+            let detail_res = try {
+                conn.simple_query("SHOW CHANGES SINCE MARK $lit IN $ident")?
+            } catch {
+                pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Protocol(_) | pg.Error.Closed => []
+                _ => []
+            }
+            if detail_res.len() > 0 && detail_res[0].rows.len() > 0 {
+                let diffs: Vec<RowDiffDto> = []
+                for drow in detail_res[0].rows {
+                    let dv = drow.view_of()
+                    diffs.push(RowDiffDto {
+                        change: cell_text_or(dv, 0, ""),
+                        before: cell_opt_text(dv, 1),
+                        after: cell_opt_text(dv, 2),
+                    })
+                }
+                row_diffs.push(TableRowDiffDto {
+                    table_name: name,
+                    rows: diffs,
+                })
+            }
+        }
+    }
+
+    (table_changes, row_diffs)
+}
+
+priv fn quote_table_name(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() == 2 {
+        let s = pg.quote_ident(parts[0]) ?? parts[0].clone()
+        let t = pg.quote_ident(parts[1]) ?? parts[1].clone()
+        "$s.$t"
+    } else {
+        pg.quote_ident(name) ?? name.clone()
+    }
+}
+
+pub fn fetch_diff_vs_head(pg_url: str, since_mark: str) -> (Vec<TableChangeDto>, Vec<TableRowDiffDto>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+    fetch_changes_on(mut conn, since_mark)?
+}
+
+pub fn exec_step(
+    pg_url: str,
+    step_id: u64,
+    prev_mark: str,
+    sql: str,
+    label: str,
+) -> StepDto needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    let mark = "step-$step_id"
+    let effective_label = if label.trim().len() > 0 { label.trim() } else { summarize_sql(sql) }
+
+    let start_ns = std.sys.Clock.now()
+    let raw_results = try { conn.simple_query(sql)? } catch {
+        e => {
+            let elapsed_ms = (std.sys.Clock.now() - start_ns) / 1_000_000u64
+            return StepDto {
+                id: step_id,
+                mark: "",
+                label: effective_label,
+                sql: sql.clone(),
+                timestamp: "",
+                duration_ms: elapsed_ms,
+                error: pg_err_text(e),
+                results: [],
+                table_changes: [],
+                row_diffs: [],
+            }
+        }
+    }
+    let elapsed_ms = (std.sys.Clock.now() - start_ns) / 1_000_000u64
+
+    let results: Vec<QueryResultDto> = []
+    for r in raw_results {
+        results.push(convert_result(r))
+    }
+
+    let ts = create_mark(mut conn, mark)?
+    let empty_tc: Vec<TableChangeDto> = []
+    let empty_rd: Vec<TableRowDiffDto> = []
+    let (table_changes, row_diffs) = if prev_mark.len() > 0 {
+        try { fetch_changes_on(mut conn, prev_mark)? } catch {
+            DbError { .. } => (empty_tc, empty_rd)
+        }
+    } else {
+        (empty_tc, empty_rd)
+    }
+
+    StepDto {
+        id: step_id,
+        mark,
+        label: effective_label,
+        sql: sql.clone(),
+        timestamp: ts,
+        duration_ms: elapsed_ms,
+        error: "",
+        results,
+        table_changes,
+        row_diffs,
+    }
+}
+
+pub fn fetch_state_as_of(pg_url: str, mark: str) -> Vec<TableSnapshotDto> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    if mark.len() > 0 && mark != "now" {
+        let as_of_val = pg.quote_literal("mark $mark") ?? "'mark $mark'"
+        let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    }
+    defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
+
+    let tables_res = try {
+        conn.simple_query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")?
+    } catch { e => fail DbError { message: pg_err_text(e) } }
+
+    let out: Vec<TableSnapshotDto> = []
+    if tables_res.len() == 0 {
+        return out
+    }
+
+    for trow in tables_res[0].rows {
+        let tname = cell_text_or(trow.view_of(), 0, "")
+        if tname.len() == 0 {
+            continue
+        }
+        let ident = quote_table_name(tname)
+        let data_res = try {
+            conn.simple_query("SELECT * FROM $ident LIMIT 200")?
+        } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => continue, _ => continue }
+        if data_res.len() > 0 {
+            let dto = convert_result(data_res[0])
+            let count = dto.rows.len()
+            out.push(TableSnapshotDto {
+                name: tname,
+                columns: dto.columns,
+                rows: dto.rows,
+                row_count: count,
+            })
+        }
+    }
+
+    out
+}
+
+pub fn query_as_of(pg_url: str, mark: str, sql: str) -> QueryAsOfResponse needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let start_ns = std.sys.Clock.now()
+    let conn = try { connect_pg(pg_url)? } catch {
+        e => return QueryAsOfResponse {
+            mark: mark.clone(),
+            results: [],
+            duration_ms: 0u64,
+            error: e.message,
+        }
+    }
+    defer pg.Conn.close(move conn)
+
+    if mark.len() > 0 && mark != "now" {
+        let as_of_val = pg.quote_literal("mark $mark") ?? "'mark $mark'"
+        let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch {
+            e => return QueryAsOfResponse {
+                mark: mark.clone(),
+                results: [],
+                duration_ms: (std.sys.Clock.now() - start_ns) / 1_000_000u64,
+                error: pg_err_text(e),
+            }
+        }
+    }
+    defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
+
+    let raw_results = try { conn.simple_query(sql)? } catch {
+        e => return QueryAsOfResponse {
+            mark: mark.clone(),
+            results: [],
+            duration_ms: (std.sys.Clock.now() - start_ns) / 1_000_000u64,
+            error: pg_err_text(e),
+        }
+    }
+    let elapsed_ms = (std.sys.Clock.now() - start_ns) / 1_000_000u64
+    let results: Vec<QueryResultDto> = []
+    for r in raw_results {
+        results.push(convert_result(r))
+    }
+    QueryAsOfResponse {
+        mark: mark.clone(),
+        results,
+        duration_ms: elapsed_ms,
+        error: "",
+    }
+}
+
+pub fn reset_database(pg_url: str, drop_tables: bool, mark_name: str) -> StepDto needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    if drop_tables {
+        let tables_res = try {
+            conn.simple_query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")?
+        } catch { e => fail DbError { message: pg_err_text(e) } }
+        if tables_res.len() > 0 {
+            for trow in tables_res[0].rows {
+                let tname = cell_text_or(trow.view_of(), 0, "")
+                if tname.len() > 0 {
+                    let ident = quote_table_name(tname)
+                    let _ = try { conn.simple_query("DROP TABLE IF EXISTS $ident CASCADE")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
+                }
+            }
+        }
+    }
+
+    let ts = create_mark(mut conn, mark_name)?
+    StepDto {
+        id: 0u64,
+        mark: mark_name.clone(),
+        label: "@@INIT",
+        sql: "-- Initial database baseline",
+        timestamp: ts,
+        duration_ms: 0u64,
+        error: "",
+        results: [],
+        table_changes: [],
+        row_diffs: [],
+    }
+}
