@@ -1,18 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  Code2,
-  Database,
-  GitCompare,
-  Play,
-  RotateCcw,
-  SkipBack,
-  SkipForward,
-  Sparkles,
-  Table2,
-} from "lucide-react";
+  Badge,
+  Banner,
+  Button,
+  Empty,
+  Input,
+  LayerCard,
+  Loader,
+  Surface,
+  Table,
+  Tabs,
+} from "@cloudflare/kumo";
+import {
+  ArrowCounterClockwiseIcon,
+  CaretLeftIcon,
+  CaretRightIcon,
+  ClockCounterClockwiseIcon,
+  CodeIcon,
+  DatabaseIcon,
+  GitDiffIcon,
+  MoonIcon,
+  PlayIcon,
+  SkipBackIcon,
+  SkipForwardIcon,
+  SparkleIcon,
+  SunIcon,
+  TableIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react";
 import { DEMO_SCENARIOS, type DemoScenario } from "./demos";
 import type {
   DiffResponse,
@@ -66,19 +81,30 @@ function summarizeStepCounts(step: StepDto) {
   return { added, removed, changed, ddl };
 }
 
-function RowDiffView({ row }: { row: RowDiffDto }) {
+function RowDiffCard({ row }: { row: RowDiffDto }) {
   const beforeObj = parseJsonObj(row.before);
   const afterObj = parseJsonObj(row.after);
   const kind = row.change.toLowerCase();
 
+  const badgeVariant: "success" | "error" | "warning" | "secondary" =
+    kind === "added"
+      ? "success"
+      : kind === "removed"
+      ? "error"
+      : kind === "changed"
+      ? "warning"
+      : "secondary";
+
   if (!beforeObj && !afterObj) {
     return (
-      <div className={`diff-row ${kind}`}>
-        <div className="diff-row-head">{row.change}</div>
-        <div className="diff-fields">
-          {row.before && <div className="val-before">{row.before}</div>}
-          {row.after && <div className="val-after">{row.after}</div>}
+      <div className="rounded-lg border border-kumo-line bg-kumo-canvas p-3 font-mono text-xs">
+        <div className="mb-2">
+          <Badge variant={badgeVariant}>{row.change.toUpperCase()}</Badge>
         </div>
+        {row.before && (
+          <div className="text-rose-400 line-through">{row.before}</div>
+        )}
+        {row.after && <div className="text-emerald-400">{row.after}</div>}
       </div>
     );
   }
@@ -91,28 +117,45 @@ function RowDiffView({ row }: { row: RowDiffDto }) {
   );
 
   return (
-    <div className={`diff-row ${kind}`}>
-      <div className="diff-row-head">{row.change}</div>
-      <div className="diff-fields">
+    <div className="overflow-hidden rounded-lg border border-kumo-line bg-kumo-canvas font-mono text-xs">
+      <div className="flex items-center justify-between border-b border-kumo-line bg-kumo-elevated px-3 py-1.5">
+        <Badge variant={badgeVariant}>{row.change.toUpperCase()}</Badge>
+        <span className="text-[11px] text-kumo-subtle">
+          {keys.length} column{keys.length === 1 ? "" : "s"}
+        </span>
+      </div>
+      <div className="divide-y divide-kumo-line/50 px-3 py-1.5">
         {keys.map((k) => {
           const b = beforeObj ? beforeObj[k] : undefined;
           const a = afterObj ? afterObj[k] : undefined;
-          const same = beforeObj && afterObj && JSON.stringify(b) === JSON.stringify(a);
+          const same =
+            beforeObj && afterObj && JSON.stringify(b) === JSON.stringify(a);
           return (
-            <div className="diff-field" key={k}>
-              <span className="diff-key">{k}</span>
+            <div
+              key={k}
+              className="flex flex-wrap items-baseline gap-2 py-1"
+            >
+              <span className="min-w-[110px] text-kumo-subtle">{k}</span>
               {kind === "added" ? (
-                <span className="val-after">{formatVal(a)}</span>
+                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-500 dark:text-emerald-400">
+                  {formatVal(a)}
+                </span>
               ) : kind === "removed" ? (
-                <span className="val-before">{formatVal(b)}</span>
+                <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-500 line-through dark:text-rose-400">
+                  {formatVal(b)}
+                </span>
               ) : same ? (
-                <span className="val-same">{formatVal(a)}</span>
+                <span className="text-kumo-default">{formatVal(a)}</span>
               ) : (
-                <>
-                  <span className="val-before">{formatVal(b)}</span>
-                  <span style={{ color: "var(--muted)" }}>→</span>
-                  <span className="val-after">{formatVal(a)}</span>
-                </>
+                <span className="inline-flex flex-wrap items-center gap-1.5">
+                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-rose-500 line-through dark:text-rose-400">
+                    {formatVal(b)}
+                  </span>
+                  <span className="text-kumo-subtle">→</span>
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-500 dark:text-emerald-400">
+                    {formatVal(a)}
+                  </span>
+                </span>
               )}
             </div>
           );
@@ -124,44 +167,57 @@ function RowDiffView({ row }: { row: RowDiffDto }) {
 
 function ResultGrid({ result }: { result: QueryResultDto }) {
   return (
-    <div className="card">
-      <div className="card-header">
-        <span>{result.command_tag || "RESULT"}</span>
-        <span style={{ color: "var(--muted)" }}>
+    <LayerCard>
+      <LayerCard.Secondary className="flex items-center justify-between gap-2 font-mono text-xs">
+        <span className="font-semibold text-kumo-default">
+          {result.command_tag || "RESULT"}
+        </span>
+        <Badge variant="secondary">
           {result.rows.length > 0
             ? `${result.rows.length} row(s)`
             : `${result.rows_affected} affected`}
-        </span>
-      </div>
+        </Badge>
+      </LayerCard.Secondary>
       {result.columns.length > 0 && (
-        <div className="data-table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
+        <LayerCard.Primary className="overflow-x-auto p-0">
+          <Table>
+            <Table.Header>
+              <Table.Row>
                 {result.columns.map((c, idx) => (
-                  <th key={`${c}-${idx}`}>{c}</th>
+                  <Table.Head key={`${c}-${idx}`} className="font-mono text-xs">
+                    {c}
+                  </Table.Head>
                 ))}
-              </tr>
-            </thead>
-            <tbody>
+              </Table.Row>
+            </Table.Header>
+            <Table.Body>
               {result.rows.map((r, ri) => (
-                <tr key={ri}>
+                <Table.Row key={ri}>
                   {r.map((cell, ci) => (
-                    <td key={ci}>
-                      {cell === null ? <span className="null-val">NULL</span> : cell}
-                    </td>
+                    <Table.Cell key={ci} className="font-mono text-xs whitespace-nowrap">
+                      {cell === null ? (
+                        <span className="italic text-kumo-subtle">NULL</span>
+                      ) : (
+                        cell
+                      )}
+                    </Table.Cell>
                   ))}
-                </tr>
+                </Table.Row>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </Table.Body>
+          </Table>
+        </LayerCard.Primary>
       )}
-    </div>
+    </LayerCard>
   );
 }
 
 export function App() {
+  const [mode, setMode] = useState<"light" | "dark">(() => {
+    const attr = document.documentElement.getAttribute("data-mode");
+    return attr === "light" ? "light" : "dark";
+  });
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [steps, setSteps] = useState<StepDto[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
@@ -186,6 +242,13 @@ export function App() {
 
   const selectedStep = steps[selectedIdx] ?? null;
   const isHistorical = steps.length > 0 && selectedIdx < steps.length - 1;
+
+  const toggleTheme = () => {
+    const next = mode === "dark" ? "light" : "dark";
+    setMode(next);
+    localStorage.setItem("kumo-theme", next);
+    document.documentElement.setAttribute("data-mode", next);
+  };
 
   const loadTimeline = useCallback(async (jumpToLatest = false) => {
     try {
@@ -418,95 +481,157 @@ export function App() {
 
   const activeTableSnapshot = useMemo(() => {
     if (!stateSnap) return null;
-    return stateSnap.tables.find((t) => t.name === selectedTable) ?? stateSnap.tables[0] ?? null;
+    return (
+      stateSnap.tables.find((t) => t.name === selectedTable) ??
+      stateSnap.tables[0] ??
+      null
+    );
   }, [stateSnap, selectedTable]);
 
+  const inspectorTabs = useMemo(
+    () => [
+      { value: "diff", label: "Diff" },
+      {
+        value: "state",
+        label: `State${selectedStep ? ` @ ${selectedStep.mark}` : ""}`,
+      },
+      { value: "action", label: "Action & Result" },
+    ],
+    [selectedStep]
+  );
+
+  const diffModeTabs = useMemo(
+    () => [
+      { value: "step", label: "This Step" },
+      {
+        value: "cumulative",
+        label: `Since ${selectedStep?.mark ?? "mark"} → Latest`,
+      },
+    ],
+    [selectedStep?.mark]
+  );
+
   return (
-    <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Clock size={16} />
+    <div className="flex h-screen flex-col bg-kumo-canvas text-kumo-default">
+      {/* Top Bar */}
+      <Surface className="flex flex-wrap items-center justify-between gap-3 rounded-none border-x-0 border-t-0 border-b border-kumo-line px-4 py-2.5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-kumo-brand text-white">
+            <ClockCounterClockwiseIcon size={18} weight="bold" />
           </div>
           <div>
-            <div className="brand-title">SQL Redux DevTools</div>
-            <div className="brand-sub">blood-pg time-travel &amp; diff inspector</div>
+            <div className="text-sm font-semibold tracking-tight text-kumo-default">
+              SQL Redux DevTools
+            </div>
+            <div className="font-mono text-[11px] text-kumo-subtle">
+              blood-pg time-travel &amp; diff inspector
+            </div>
           </div>
         </div>
 
-        <div className="topbar-actions">
-          <span className="status-pill">
-            <span className={`dot ${health?.ok ? "" : "err"}`} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={health?.ok ? "success" : "error"}>
             {health?.ok ? `blood-pg · ${steps.length} marks` : "disconnected"}
-          </span>
+          </Badge>
 
           {DEMO_SCENARIOS.map((demo) => (
-            <button
+            <Button
               key={demo.id}
-              onClick={() => runDemo(demo)}
+              variant="secondary"
+              size="sm"
               disabled={busy}
+              onClick={() => runDemo(demo)}
               title={demo.description}
             >
-              <Sparkles size={13} />
-              Demo: {demo.name}
-            </button>
+              <SparkleIcon size={14} />
+              {demo.name}
+            </Button>
           ))}
 
-          <button className="danger" onClick={handleReset} disabled={busy}>
-            <RotateCcw size={13} />
+          <Button
+            variant="destructive"
+            size="sm"
+            disabled={busy}
+            onClick={handleReset}
+          >
+            <ArrowCounterClockwiseIcon size={14} />
             Reset DB
-          </button>
-        </div>
-      </header>
+          </Button>
 
-      <div className="workspace">
-        {/* Left: Timeline */}
-        <aside className="timeline-pane">
-          <div className="pane-header">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={toggleTheme}
+            title="Toggle light/dark mode"
+          >
+            {mode === "dark" ? <SunIcon size={15} /> : <MoonIcon size={15} />}
+          </Button>
+        </div>
+      </Surface>
+
+      {/* Main Split */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[340px_1fr]">
+        {/* Left: Action Timeline */}
+        <aside className="flex min-h-0 flex-col border-b border-kumo-line bg-kumo-base lg:border-r lg:border-b-0">
+          <div className="flex items-center justify-between border-b border-kumo-line px-3.5 py-2.5 text-[11px] font-semibold tracking-wider text-kumo-subtle uppercase">
             <span>Action Timeline</span>
-            <span>{steps.length} steps</span>
+            <span className="tabular-nums">{steps.length} steps</span>
           </div>
 
-          <div className="scrubber">
-            <div className="scrubber-controls">
-              <div style={{ display: "flex", gap: 4 }}>
-                <button
-                  onClick={() => setSelectedIdx(0)}
+          {/* Scrubber */}
+          <div className="space-y-2 border-b border-kumo-line bg-kumo-canvas/60 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={selectedIdx <= 0}
+                  onClick={() => setSelectedIdx(0)}
                   title="Jump to start"
                 >
-                  <SkipBack size={12} />
-                </button>
-                <button
-                  onClick={() => setSelectedIdx((i) => Math.max(0, i - 1))}
+                  <SkipBackIcon size={13} />
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={selectedIdx <= 0}
+                  onClick={() => setSelectedIdx((i) => Math.max(0, i - 1))}
                   title="Previous step"
                 >
-                  <ChevronLeft size={12} />
+                  <CaretLeftIcon size={13} />
                   Prev
-                </button>
-                <button
-                  onClick={() => setSelectedIdx((i) => Math.min(steps.length - 1, i + 1))}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={selectedIdx >= steps.length - 1}
+                  onClick={() =>
+                    setSelectedIdx((i) => Math.min(steps.length - 1, i + 1))
+                  }
                   title="Next step"
                 >
                   Next
-                  <ChevronRight size={12} />
-                </button>
-                <button
-                  onClick={() => setSelectedIdx(Math.max(0, steps.length - 1))}
+                  <CaretRightIcon size={13} />
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
                   disabled={selectedIdx >= steps.length - 1}
+                  onClick={() => setSelectedIdx(Math.max(0, steps.length - 1))}
                   title="Jump to latest"
                 >
-                  <SkipForward size={12} />
-                </button>
+                  <SkipForwardIcon size={13} />
+                </Button>
               </div>
-              <span className="scrubber-pos">
-                {steps.length > 0 ? `${selectedIdx} / ${steps.length - 1}` : "0 / 0"}
+              <span className="font-mono text-[11px] text-kumo-subtle tabular-nums">
+                {steps.length > 0
+                  ? `${selectedIdx} / ${steps.length - 1}`
+                  : "0 / 0"}
               </span>
             </div>
             <input
               type="range"
+              className="w-full cursor-pointer accent-orange-500"
               min={0}
               max={Math.max(0, steps.length - 1)}
               value={selectedIdx}
@@ -515,7 +640,8 @@ export function App() {
             />
           </div>
 
-          <div className="step-list">
+          {/* Step List */}
+          <div className="flex-1 space-y-1 overflow-y-auto p-2">
             {steps.map((step, idx) => {
               const counts = summarizeStepCounts(step);
               const isActive = idx === selectedIdx;
@@ -523,26 +649,37 @@ export function App() {
               return (
                 <button
                   key={`${step.mark}-${idx}`}
-                  className={`step-item ${isActive ? "active" : ""} ${isFuture ? "future" : ""}`}
+                  type="button"
                   onClick={() => {
                     setSelectedIdx(idx);
                     setAsOfResult(null);
                   }}
+                  className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2 text-left transition ${
+                    isActive
+                      ? "border-kumo-brand bg-kumo-brand/10 ring-1 ring-kumo-brand/40"
+                      : "border-transparent hover:bg-kumo-elevated"
+                  } ${isFuture ? "opacity-50" : ""}`}
                 >
-                  <div className="step-row-top">
-                    <span className="step-label">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-mono text-xs font-semibold text-kumo-default">
                       #{idx} {step.label}
                     </span>
-                    <span className="step-meta">
+                    <span className="shrink-0 font-mono text-[10px] text-kumo-subtle tabular-nums">
                       {idx > 0 ? `${step.duration_ms}ms` : "init"}
                     </span>
                   </div>
-                  <div className="step-badges">
-                    <span className="badge mark">{step.mark}</span>
-                    {counts.ddl > 0 && <span className="badge ddl">DDL</span>}
-                    {counts.added > 0 && <span className="badge add">+{counts.added}</span>}
-                    {counts.changed > 0 && <span className="badge chg">~{counts.changed}</span>}
-                    {counts.removed > 0 && <span className="badge del">-{counts.removed}</span>}
+                  <div className="flex flex-wrap items-center gap-1">
+                    <Badge variant="secondary">{step.mark}</Badge>
+                    {counts.ddl > 0 && <Badge variant="purple">DDL</Badge>}
+                    {counts.added > 0 && (
+                      <Badge variant="success">+{counts.added}</Badge>
+                    )}
+                    {counts.changed > 0 && (
+                      <Badge variant="warning">~{counts.changed}</Badge>
+                    )}
+                    {counts.removed > 0 && (
+                      <Badge variant="error">-{counts.removed}</Badge>
+                    )}
                   </div>
                 </button>
               );
@@ -551,44 +688,50 @@ export function App() {
         </aside>
 
         {/* Right: SQL Editor + Inspector */}
-        <main className="right-pane">
-          <section className="editor-section">
-            <div className="editor-toolbar">
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <input
-                  className="label-input"
+        <main className="flex min-h-0 min-w-0 flex-col">
+          {/* SQL Editor */}
+          <div className="space-y-2.5 border-b border-kumo-line bg-kumo-base/70 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Input
+                  size="sm"
+                  className="w-60"
                   placeholder="Optional action label (e.g. Refund Bob)"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                 />
-                <span style={{ color: "var(--muted)", fontSize: 11 }}>
-                  ⌘Enter to execute
+                <span className="text-xs text-kumo-subtle">
+                  ⌘Enter to run
                 </span>
               </div>
-              <div style={{ display: "flex", gap: 8 }}>
+
+              <div className="flex items-center gap-2">
                 {selectedStep?.mark && (
-                  <button
-                    onClick={handleQueryAsOf}
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     disabled={busy || !sql.trim()}
+                    onClick={handleQueryAsOf}
                     title={`Run read-only query against database as of ${selectedStep.mark}`}
                   >
-                    <Clock size={13} />
+                    <ClockCounterClockwiseIcon size={14} />
                     Query As-Of {selectedStep.mark}
-                  </button>
+                  </Button>
                 )}
-                <button
-                  className="primary"
-                  onClick={handleExec}
+                <Button
+                  variant="primary"
+                  size="sm"
                   disabled={busy || !sql.trim()}
+                  onClick={handleExec}
                 >
-                  <Play size={13} />
+                  <PlayIcon size={14} weight="fill" />
                   {busy ? "Running..." : "Run & Mark"}
-                </button>
+                </Button>
               </div>
             </div>
 
             <textarea
-              className="sql-textarea"
+              className="min-h-[84px] max-h-[220px] w-full resize-y rounded-lg border border-kumo-line bg-kumo-control px-3 py-2 font-mono text-xs leading-relaxed text-kumo-default outline-none focus:border-kumo-ring"
               value={sql}
               onChange={(e) => setSql(e.target.value)}
               onKeyDown={(e) => {
@@ -600,284 +743,317 @@ export function App() {
               placeholder="Write PostgreSQL statements here (DDL, INSERT, UPDATE, DELETE, SELECT)..."
             />
 
-            {execError && <div className="error-banner">{execError}</div>}
-          </section>
+            {execError && (
+              <Banner
+                variant="error"
+                size="sm"
+                icon={<WarningCircleIcon size={16} />}
+                title="SQL Error"
+                description={execError}
+              />
+            )}
+          </div>
 
-          <section className="inspector">
-            <div className="tabs-bar">
-              <div className="tabs">
-                <button
-                  className={`tab-btn ${tab === "diff" ? "active" : ""}`}
-                  onClick={() => setTab("diff")}
-                >
-                  <GitCompare size={13} />
-                  Diff
-                </button>
-                <button
-                  className={`tab-btn ${tab === "state" ? "active" : ""}`}
-                  onClick={() => setTab("state")}
-                >
-                  <Database size={13} />
-                  State {selectedStep ? `@ ${selectedStep.mark}` : ""}
-                </button>
-                <button
-                  className={`tab-btn ${tab === "action" ? "active" : ""}`}
-                  onClick={() => setTab("action")}
-                >
-                  <Code2 size={13} />
-                  Action &amp; Result
-                </button>
-              </div>
-
-              {tab === "diff" && (
-                <div className="mode-toggle">
-                  <button
-                    className={diffMode === "step" ? "active" : ""}
-                    onClick={() => setDiffMode("step")}
-                  >
-                    This Step
-                  </button>
-                  <button
-                    className={diffMode === "cumulative" ? "active" : ""}
-                    onClick={() => setDiffMode("cumulative")}
-                    title="Live SHOW CHANGES SINCE selected mark compared to latest"
-                  >
-                    Since {selectedStep?.mark ?? "mark"} → Latest
-                  </button>
-                </div>
-              )}
-
+          {/* Inspector Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-kumo-line bg-kumo-base px-4 py-2">
+            <div className="flex items-center gap-2">
+              <Tabs
+                variant="segmented"
+                size="sm"
+                tabs={inspectorTabs}
+                value={tab}
+                onValueChange={(v) => setTab(v as InspectorTab)}
+              />
               {isHistorical && (
-                <span className="badge chg">
+                <Badge variant="warning">
                   Time-Traveling @ #{selectedIdx} ({selectedStep?.mark})
-                </span>
+                </Badge>
               )}
             </div>
 
-            <div className="inspector-body">
-              {tab === "diff" && (
-                <>
-                  {diffMode === "cumulative" && cumDiffLoading ? (
-                    <div className="empty-state">Computing live SHOW CHANGES diff...</div>
-                  ) : activeTableChanges.length === 0 && activeRowDiffs.length === 0 ? (
-                    <div className="empty-state">
-                      {selectedIdx === 0 && diffMode === "step"
-                        ? "Initial baseline (@@INIT). Run SQL or click a Demo above to record actions."
-                        : "No table or row changes in this range."}
-                    </div>
-                  ) : (
-                    <>
-                      {/* Schema & Table Summary */}
-                      <div className="card">
-                        <div className="card-header">
-                          <span>
-                            {diffMode === "step"
-                              ? `Table & Schema Changes in #${selectedIdx}`
-                              : `Cumulative Changes Since ${selectedStep?.mark} → Latest`}
-                          </span>
-                          <span style={{ color: "var(--muted)" }}>
-                            {activeTableChanges.length} object(s)
-                          </span>
-                        </div>
-                        <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                          {activeTableChanges.map((tc, i) => (
-                            <div
-                              key={`${tc.name}-${i}`}
-                              style={{
-                                border: "1px solid var(--border)",
-                                borderRadius: 6,
-                                padding: "8px 10px",
-                                background: "#0d111a",
-                              }}
-                            >
-                              <div
-                                style={{
-                                  display: "flex",
-                                  alignItems: "center",
-                                  justifyContent: "space-between",
-                                  marginBottom: tc.structure ? 6 : 0,
-                                }}
-                              >
-                                <span style={{ fontFamily: "var(--mono)", fontWeight: 600 }}>
-                                  <span style={{ color: "var(--muted)", marginRight: 6 }}>
-                                    {tc.kind}
-                                  </span>
-                                  {tc.name}
-                                </span>
-                                <div className="step-badges">
-                                  {tc.added > 0 && <span className="badge add">+{tc.added} added</span>}
-                                  {tc.changed > 0 && <span className="badge chg">~{tc.changed} changed</span>}
-                                  {tc.removed > 0 && <span className="badge del">-{tc.removed} removed</span>}
-                                </div>
-                              </div>
-                              {tc.structure.trim().length > 0 && (
-                                <pre className="ddl-diff">
-                                  {tc.structure.split("\n").map((line, li) => (
-                                    <div
-                                      key={li}
-                                      className={`ddl-line ${
-                                        line.startsWith("+")
-                                          ? "plus"
-                                          : line.startsWith("-")
-                                          ? "minus"
-                                          : ""
-                                      }`}
-                                    >
-                                      {line}
-                                    </div>
-                                  ))}
-                                </pre>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
+            {tab === "diff" && (
+              <Tabs
+                variant="segmented"
+                size="sm"
+                tabs={diffModeTabs}
+                value={diffMode}
+                onValueChange={(v) => setDiffMode(v as DiffMode)}
+              />
+            )}
+          </div>
 
-                      {/* Row-level Before / After Diffs */}
-                      {activeRowDiffs.map((trd) => (
-                        <div className="card" key={trd.table_name}>
-                          <div className="card-header">
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                              <Table2 size={13} />
-                              {trd.table_name} — Row Diffs
-                            </span>
-                            <span style={{ color: "var(--muted)" }}>
-                              {trd.rows.length} row(s)
-                            </span>
-                          </div>
-                          <div className="card-body">
-                            {trd.rows.map((r, ri) => (
-                              <RowDiffView key={ri} row={r} />
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </>
-                  )}
-                </>
-              )}
-
-              {tab === "state" && (
-                <>
-                  {stateLoading ? (
-                    <div className="empty-state">
-                      Loading snapshot AS OF {selectedStep?.mark}...
-                    </div>
-                  ) : stateSnap?.error ? (
-                    <div className="error-banner">{stateSnap.error}</div>
-                  ) : !stateSnap || stateSnap.tables.length === 0 ? (
-                    <div className="empty-state">
-                      No user tables existed at {selectedStep?.mark ?? "this step"}.
-                    </div>
-                  ) : (
-                    <>
-                      <div className="table-pills">
-                        {stateSnap.tables.map((t) => (
-                          <button
-                            key={t.name}
-                            className={`pill ${activeTableSnapshot?.name === t.name ? "active" : ""}`}
-                            onClick={() => setSelectedTable(t.name)}
+          {/* Inspector Body */}
+          <div className="flex-1 space-y-4 overflow-y-auto p-4">
+            {tab === "diff" && (
+              <>
+                {diffMode === "cumulative" && cumDiffLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-kumo-subtle">
+                    <Loader size="sm" />
+                    <span>Computing live SHOW CHANGES diff...</span>
+                  </div>
+                ) : activeTableChanges.length === 0 &&
+                  activeRowDiffs.length === 0 ? (
+                  <Empty
+                    icon={<GitDiffIcon size={28} />}
+                    title={
+                      selectedIdx === 0 && diffMode === "step"
+                        ? "Initial baseline (@@INIT)"
+                        : "No changes in this range"
+                    }
+                    description={
+                      selectedIdx === 0 && diffMode === "step"
+                        ? "Run SQL above or click a Demo scenario to start recording time-travel diffs."
+                        : "No table schemas or rows were modified."
+                    }
+                  />
+                ) : (
+                  <>
+                    <LayerCard>
+                      <LayerCard.Secondary className="flex items-center justify-between">
+                        <span className="flex items-center gap-2 font-semibold text-kumo-default">
+                          <GitDiffIcon size={15} />
+                          {diffMode === "step"
+                            ? `Table & Schema Changes in #${selectedIdx}`
+                            : `Cumulative Changes Since ${selectedStep?.mark} → Latest`}
+                        </span>
+                        <Badge variant="secondary">
+                          {activeTableChanges.length} object(s)
+                        </Badge>
+                      </LayerCard.Secondary>
+                      <LayerCard.Primary className="space-y-2.5">
+                        {activeTableChanges.map((tc, i) => (
+                          <div
+                            key={`${tc.name}-${i}`}
+                            className="rounded-lg border border-kumo-line bg-kumo-canvas p-3"
                           >
-                            {t.name} ({t.row_count})
-                          </button>
-                        ))}
-                      </div>
-
-                      {activeTableSnapshot && (
-                        <div className="card">
-                          <div className="card-header">
-                            <span>
-                              {activeTableSnapshot.name} @ {stateSnap.mark}
-                            </span>
-                            <span style={{ color: "var(--muted)" }}>
-                              {activeTableSnapshot.row_count} row(s)
-                            </span>
-                          </div>
-                          <div className="data-table-wrap">
-                            <table className="data-table">
-                              <thead>
-                                <tr>
-                                  {activeTableSnapshot.columns.map((c, ci) => (
-                                    <th key={`${c}-${ci}`}>{c}</th>
-                                  ))}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {activeTableSnapshot.rows.length === 0 ? (
-                                  <tr>
-                                    <td
-                                      colSpan={Math.max(1, activeTableSnapshot.columns.length)}
-                                      style={{ color: "var(--muted)", textAlign: "center", padding: 16 }}
-                                    >
-                                      (0 rows)
-                                    </td>
-                                  </tr>
-                                ) : (
-                                  activeTableSnapshot.rows.map((r, ri) => (
-                                    <tr key={ri}>
-                                      {r.map((cell, ci) => (
-                                        <td key={ci}>
-                                          {cell === null ? (
-                                            <span className="null-val">NULL</span>
-                                          ) : (
-                                            cell
-                                          )}
-                                        </td>
-                                      ))}
-                                    </tr>
-                                  ))
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-mono text-xs font-semibold text-kumo-default">
+                                <span className="mr-1.5 font-normal text-kumo-subtle">
+                                  {tc.kind}
+                                </span>
+                                {tc.name}
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {tc.added > 0 && (
+                                  <Badge variant="success">
+                                    +{tc.added} added
+                                  </Badge>
                                 )}
-                              </tbody>
-                            </table>
+                                {tc.changed > 0 && (
+                                  <Badge variant="warning">
+                                    ~{tc.changed} changed
+                                  </Badge>
+                                )}
+                                {tc.removed > 0 && (
+                                  <Badge variant="error">
+                                    -{tc.removed} removed
+                                  </Badge>
+                                )}
+                              </div>
+                            </div>
+                            {tc.structure.trim().length > 0 && (
+                              <pre className="mt-2 overflow-x-auto rounded bg-kumo-elevated/60 p-2 font-mono text-xs leading-relaxed">
+                                {tc.structure.split("\n").map((line, li) => (
+                                  <div
+                                    key={li}
+                                    className={
+                                      line.startsWith("+")
+                                        ? "text-emerald-500 dark:text-emerald-400"
+                                        : line.startsWith("-")
+                                        ? "text-rose-500 dark:text-rose-400"
+                                        : "text-kumo-subtle"
+                                    }
+                                  >
+                                    {line}
+                                  </div>
+                                ))}
+                              </pre>
+                            )}
                           </div>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </>
-              )}
-
-              {tab === "action" && (
-                <>
-                  {asOfResult && (
-                    <div className="card">
-                      <div className="card-header">
-                        <span>As-Of Query Result @ {asOfResult.mark}</span>
-                        <span style={{ color: "var(--muted)" }}>{asOfResult.duration_ms}ms</span>
-                      </div>
-                      <div className="card-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                        {asOfResult.results.map((r, i) => (
-                          <ResultGrid key={i} result={r} />
                         ))}
-                      </div>
+                      </LayerCard.Primary>
+                    </LayerCard>
+
+                    {activeRowDiffs.map((trd) => (
+                      <LayerCard key={trd.table_name}>
+                        <LayerCard.Secondary className="flex items-center justify-between">
+                          <span className="flex items-center gap-2 font-mono text-xs font-semibold text-kumo-default">
+                            <TableIcon size={15} />
+                            {trd.table_name} — Row Diffs
+                          </span>
+                          <Badge variant="secondary">
+                            {trd.rows.length} row(s)
+                          </Badge>
+                        </LayerCard.Secondary>
+                        <LayerCard.Primary className="space-y-2.5">
+                          {trd.rows.map((r, ri) => (
+                            <RowDiffCard key={ri} row={r} />
+                          ))}
+                        </LayerCard.Primary>
+                      </LayerCard>
+                    ))}
+                  </>
+                )}
+              </>
+            )}
+
+            {tab === "state" && (
+              <>
+                {stateLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-kumo-subtle">
+                    <Loader size="sm" />
+                    <span>
+                      Loading snapshot AS OF {selectedStep?.mark}...
+                    </span>
+                  </div>
+                ) : stateSnap?.error ? (
+                  <Banner
+                    variant="error"
+                    icon={<WarningCircleIcon size={16} />}
+                    title="Snapshot Error"
+                    description={stateSnap.error}
+                  />
+                ) : !stateSnap || stateSnap.tables.length === 0 ? (
+                  <Empty
+                    icon={<DatabaseIcon size={28} />}
+                    title="No tables at this point in time"
+                    description={`No user tables existed at ${selectedStep?.mark ?? "this step"}.`}
+                  />
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {stateSnap.tables.map((t) => (
+                        <Button
+                          key={t.name}
+                          size="sm"
+                          variant={
+                            activeTableSnapshot?.name === t.name
+                              ? "primary"
+                              : "secondary"
+                          }
+                          onClick={() => setSelectedTable(t.name)}
+                        >
+                          <TableIcon size={13} />
+                          {t.name} ({t.row_count})
+                        </Button>
+                      ))}
                     </div>
-                  )}
 
-                  {selectedStep && (
-                    <>
-                      <div className="card">
-                        <div className="card-header">
-                          <span>
-                            Action #{selectedIdx}: {selectedStep.label}
+                    {activeTableSnapshot && (
+                      <LayerCard>
+                        <LayerCard.Secondary className="flex items-center justify-between font-mono text-xs">
+                          <span className="font-semibold text-kumo-default">
+                            {activeTableSnapshot.name} @ {stateSnap.mark}
                           </span>
-                          <span style={{ color: "var(--muted)" }}>
-                            {selectedStep.mark} · {selectedStep.duration_ms}ms
-                          </span>
-                        </div>
-                        <div className="card-body">
-                          <pre className="sql-pre">{selectedStep.sql}</pre>
-                        </div>
-                      </div>
+                          <Badge variant="info">
+                            {activeTableSnapshot.row_count} row(s)
+                          </Badge>
+                        </LayerCard.Secondary>
+                        <LayerCard.Primary className="overflow-x-auto p-0">
+                          <Table>
+                            <Table.Header>
+                              <Table.Row>
+                                {activeTableSnapshot.columns.map((c, ci) => (
+                                  <Table.Head
+                                    key={`${c}-${ci}`}
+                                    className="font-mono text-xs"
+                                  >
+                                    {c}
+                                  </Table.Head>
+                                ))}
+                              </Table.Row>
+                            </Table.Header>
+                            <Table.Body>
+                              {activeTableSnapshot.rows.length === 0 ? (
+                                <Table.Row>
+                                  <Table.Cell
+                                    colSpan={Math.max(
+                                      1,
+                                      activeTableSnapshot.columns.length
+                                    )}
+                                    className="py-6 text-center text-kumo-subtle"
+                                  >
+                                    (0 rows)
+                                  </Table.Cell>
+                                </Table.Row>
+                              ) : (
+                                activeTableSnapshot.rows.map((r, ri) => (
+                                  <Table.Row key={ri}>
+                                    {r.map((cell, ci) => (
+                                      <Table.Cell
+                                        key={ci}
+                                        className="font-mono text-xs whitespace-nowrap"
+                                      >
+                                        {cell === null ? (
+                                          <span className="italic text-kumo-subtle">
+                                            NULL
+                                          </span>
+                                        ) : (
+                                          cell
+                                        )}
+                                      </Table.Cell>
+                                    ))}
+                                  </Table.Row>
+                                ))
+                              )}
+                            </Table.Body>
+                          </Table>
+                        </LayerCard.Primary>
+                      </LayerCard>
+                    )}
+                  </>
+                )}
+              </>
+            )}
 
-                      {selectedStep.results.map((r, i) => (
+            {tab === "action" && (
+              <>
+                {asOfResult && (
+                  <LayerCard>
+                    <LayerCard.Secondary className="flex items-center justify-between font-mono text-xs">
+                      <span className="font-semibold text-kumo-default">
+                        As-Of Query Result @ {asOfResult.mark}
+                      </span>
+                      <Badge variant="info">{asOfResult.duration_ms}ms</Badge>
+                    </LayerCard.Secondary>
+                    <LayerCard.Primary className="space-y-3">
+                      {asOfResult.results.map((r, i) => (
                         <ResultGrid key={i} result={r} />
                       ))}
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          </section>
+                    </LayerCard.Primary>
+                  </LayerCard>
+                )}
+
+                {selectedStep && (
+                  <>
+                    <LayerCard>
+                      <LayerCard.Secondary className="flex items-center justify-between font-mono text-xs">
+                        <span className="flex items-center gap-2 font-semibold text-kumo-default">
+                          <CodeIcon size={15} />
+                          Action #{selectedIdx}: {selectedStep.label}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Badge variant="secondary">{selectedStep.mark}</Badge>
+                          <Badge variant="secondary">
+                            {selectedStep.duration_ms}ms
+                          </Badge>
+                        </div>
+                      </LayerCard.Secondary>
+                      <LayerCard.Primary>
+                        <pre className="m-0 overflow-x-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-kumo-default">
+                          {selectedStep.sql}
+                        </pre>
+                      </LayerCard.Primary>
+                    </LayerCard>
+
+                    {selectedStep.results.map((r, i) => (
+                      <ResultGrid key={i} result={r} />
+                    ))}
+                  </>
+                )}
+              </>
+            )}
+          </div>
         </main>
       </div>
     </div>

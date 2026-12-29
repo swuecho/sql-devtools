@@ -1,11 +1,19 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-mode="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SQL Redux DevTools — blood-pg</title>
+    <script>
+      (function () {
+        var saved = localStorage.getItem("kumo-theme");
+        if (saved === "light" || saved === "dark") {
+          document.documentElement.setAttribute("data-mode", saved);
+        }
+      })();
+    </script>
   </head>
-  <body>
+  <body class="bg-kumo-canvas text-kumo-default antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
