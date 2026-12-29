@@ -54,6 +54,8 @@ export interface TableSnapshotDto {
 export interface TimelineResponse {
   steps: StepDto[];
   history: HistoryEntryDto[];
+  pg_url: string;
+  is_external: boolean;
 }
 
 export interface StateResponse {
@@ -80,4 +82,14 @@ export interface HealthResponse {
   ok: boolean;
   pg_url: string;
   steps_count: number;
+  is_external: boolean;
+}
+
+export interface ConnectResponse {
+  ok: boolean;
+  pg_url: string;
+  is_external: boolean;
+  steps: StepDto[];
+  history: HistoryEntryDto[];
+  error: string;
 }

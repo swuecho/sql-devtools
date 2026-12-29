@@ -12,12 +12,21 @@ An interactive **Redux DevTools for SQL** powered by [`blood-pg`](https://github
 ## Quick Start
 
 ```sh
+# 1. Local playground (spawns blood-pg on :5433 + UI on :8787)
 ./start.sh
-# Open http://127.0.0.1:8787
+
+# 2. Inspect an existing blood-pg .db file in safe external mode
+./start.sh --db /path/to/my.db
+
+# 3. Attach directly to an already-running blood-pg server (no local pgd spawned)
+./start.sh --attach "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
 ```
+
+You can also switch databases dynamically from the UI using the **Connect DB** button (and pull new external commits with **Sync**).
 
 Environment overrides:
 - `PGD_BIN` (default `/Users/hwu/dev/blood-pg/build/pgd`)
 - `DB_PATH` (default `./data/playground.db`)
 - `PG_PORT` (default `5433`)
 - `PORT` (default `8787`)
+- `PG_URL` / `ATTACH=1` (attach to an external `blood-pg` server directly)

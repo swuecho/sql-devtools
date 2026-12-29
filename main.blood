@@ -3,6 +3,7 @@ namespace sql_devtools
 struct StoreState {
     pg_url: str,
     ui_dir: str,
+    is_external: bool,
     steps: Vec<StepDto>,
     next_id: u64,
     epoch: u64,
@@ -25,31 +26,55 @@ priv fn json_err(status: u16, code: str, message: str) -> http.Response {
 
 service DevToolsState {
     fn pg_url() -> str
+    fn is_external() -> bool
     fn ui_dir() -> str
     fn get_steps() -> Vec<StepDto>
     fn next_step_info() -> (u64, str)
     fn push_step(move step: StepDto)
     fn reset_with(move init_step: StepDto)
+    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>)
+    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto>
     fn next_epoch() -> u64
 }
 
-priv fn new_store_state(pg_url_init: str, ui_dir_init: str, move init_step: StepDto) -> std.sync.Shared<std.sync.Mutex<StoreState>> {
+priv fn new_store_state(
+    pg_url_init: str,
+    ui_dir_init: str,
+    is_external_init: bool,
+    move init_steps: Vec<StepDto>,
+) -> std.sync.Shared<std.sync.Mutex<StoreState>> {
+    let next_id = init_steps.len()
     std.sync.Shared.new_mutex<StoreState>(
         StoreState {
             pg_url: pg_url_init.clone(),
             ui_dir: ui_dir_init.clone(),
-            steps: [init_step],
-            next_id: 1u64,
+            is_external: is_external_init,
+            steps: init_steps,
+            next_id,
             epoch: 0u64,
         }
     )
 }
 
-layer DevToolsState.Live(pg_url_init: str, ui_dir_init: str, move init_step: StepDto): DevToolsState {
-    let state: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store_state(pg_url_init, ui_dir_init, move init_step)
+layer DevToolsState.Live(
+    pg_url_init: str,
+    ui_dir_init: str,
+    is_external_init: bool,
+    move init_steps: Vec<StepDto>,
+): DevToolsState {
+    let state: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store_state(
+        pg_url_init,
+        ui_dir_init,
+        is_external_init,
+        move init_steps,
+    )
 
     fn pg_url() -> str {
         std.sync.Shared.with_mutex(state, { s => s.pg_url.clone() })
+    }
+
+    fn is_external() -> bool {
+        std.sync.Shared.with_mutex(state, { s => s.is_external })
     }
 
     fn ui_dir() -> str {
@@ -66,7 +91,7 @@ layer DevToolsState.Live(pg_url_init: str, ui_dir_init: str, move init_step: Ste
             let i = s.steps.len()
             while i > 0u64 {
                 i -= 1u64
-                if s.steps[i].mark.len() > 0 {
+                if s.steps[i].mark.len() > 0 && s.steps[i].mark != "now" {
                     prev = s.steps[i].mark.clone()
                     break
                 }
@@ -89,6 +114,49 @@ layer DevToolsState.Live(pg_url_init: str, ui_dir_init: str, move init_step: Ste
         })
     }
 
+    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.pg_url = new_url
+            s.is_external = external
+            s.next_id = new_steps.len()
+            s.steps = new_steps
+        })
+    }
+
+    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let merged: Vec<StepDto> = []
+            let idx: u64 = 0u64
+            for inc in incoming {
+                let found: Option<StepDto> = .None
+                for existing in s.steps {
+                    if existing.mark == inc.mark && existing.sql.len() > 0 && !existing.sql.starts_with("-- External") {
+                        found = .Some(existing.clone())
+                        break
+                    }
+                }
+                match found {
+                    .Some(ex) => {
+                        let item = ex.clone()
+                        item.id = idx
+                        merged.push(move item)
+                    }
+                    .None => {
+                        let item = inc.clone()
+                        item.id = idx
+                        merged.push(move item)
+                    }
+                }
+                idx += 1u64
+            }
+            s.steps = merged.clone()
+            if idx > s.next_id {
+                s.next_id = idx
+            }
+            merged
+        })
+    }
+
     fn next_epoch() -> u64 {
         std.sync.Shared.with_mutex(state, { mut s =>
             s.epoch += 1u64
@@ -100,23 +168,31 @@ layer DevToolsState.Live(pg_url_init: str, ui_dir_init: str, move init_step: Ste
 const ROUTE_HEALTH: u32 = 1u32
 const ROUTE_TIMELINE: u32 = 2u32
 const ROUTE_EXEC: u32 = 3u32
-const ROUTE_STATE: u32 = 4u32
-const ROUTE_DIFF: u32 = 5u32
+const ROUTE_STATE_GET: u32 = 4u32
+const ROUTE_DIFF_GET: u32 = 5u32
 const ROUTE_QUERY_AS_OF: u32 = 6u32
 const ROUTE_RESET: u32 = 7u32
 const ROUTE_OPTIONS_API: u32 = 8u32
 const ROUTE_INDEX: u32 = 9u32
 const ROUTE_STATIC: u32 = 10u32
+const ROUTE_CONNECT: u32 = 11u32
+const ROUTE_SYNC: u32 = 12u32
+const ROUTE_STATE_POST: u32 = 13u32
+const ROUTE_DIFF_POST: u32 = 14u32
 
 layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/api/health", ROUTE_HEALTH)?
         b.add(.Get, "/api/timeline", ROUTE_TIMELINE)?
         b.add(.Post, "/api/exec", ROUTE_EXEC)?
-        b.add(.Get, "/api/state/{mark}", ROUTE_STATE)?
-        b.add(.Get, "/api/diff/{mark}", ROUTE_DIFF)?
+        b.add(.Get, "/api/state/{mark}", ROUTE_STATE_GET)?
+        b.add(.Post, "/api/state", ROUTE_STATE_POST)?
+        b.add(.Get, "/api/diff/{mark}", ROUTE_DIFF_GET)?
+        b.add(.Post, "/api/diff", ROUTE_DIFF_POST)?
         b.add(.Post, "/api/query-as-of", ROUTE_QUERY_AS_OF)?
         b.add(.Post, "/api/reset", ROUTE_RESET)?
+        b.add(.Post, "/api/connect", ROUTE_CONNECT)?
+        b.add(.Post, "/api/sync", ROUTE_SYNC)?
         b.add(.Options, "/api/*rest", ROUTE_OPTIONS_API)?
         b.add(.Get, "/", ROUTE_INDEX)?
         b.add(.Get, "/assets/*path", ROUTE_STATIC)?
@@ -134,12 +210,22 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
         match route {
             1u32 => {
                 let steps = DevToolsState.get_steps()
-                json_ok(HealthResponse { ok: true, pg_url: url, steps_count: steps.len() })
+                json_ok(HealthResponse {
+                    ok: true,
+                    pg_url: url,
+                    steps_count: steps.len(),
+                    is_external: DevToolsState.is_external(),
+                })
             }
             2u32 => {
                 let steps = DevToolsState.get_steps()
                 let history = try { fetch_history(url)? } catch { DbError { .. } => [] }
-                json_ok(TimelineResponse { steps, history })
+                json_ok(TimelineResponse {
+                    steps,
+                    history,
+                    pg_url: url,
+                    is_external: DevToolsState.is_external(),
+                })
             }
             3u32 => {
                 let body = try { req.json<ExecRequest>()? } catch {
@@ -167,8 +253,31 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(StateResponse { mark, tables, error: "" })
             }
+            13u32 => {
+                let body = try { req.json<MarkRequest>()? } catch {
+                    http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\" }")
+                }
+                let mark = body.mark
+                let tables = try { fetch_state_as_of(url, mark)? } catch {
+                    e => return json_ok(StateResponse { mark, tables: [], error: e.message })
+                }
+                json_ok(StateResponse { mark, tables, error: "" })
+            }
             5u32 => {
                 let mark = req.param(0u64) ?? ""
+                if mark.len() == 0 {
+                    return json_err(400u16, "missing_mark", "Mark name is required")
+                }
+                let (table_changes, row_diffs) = try { fetch_diff_vs_head(url, mark)? } catch {
+                    e => return json_ok(DiffResponse { mark, table_changes: [], row_diffs: [], error: e.message })
+                }
+                json_ok(DiffResponse { mark, table_changes, row_diffs, error: "" })
+            }
+            14u32 => {
+                let body = try { req.json<MarkRequest>()? } catch {
+                    http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\" }")
+                }
+                let mark = body.mark
                 if mark.len() == 0 {
                     return json_err(400u16, "missing_mark", "Mark name is required")
                 }
@@ -199,6 +308,47 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 DevToolsState.reset_with(move step)
                 json_ok(ResetResponse { ok: true, step: reply })
             }
+            11u32 => {
+                let body = try { req.json<ConnectRequest>()? } catch {
+                    http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"pg_url\": \"postgres://...\" }")
+                }
+                let target_url = body.pg_url.trim()
+                if target_url.len() == 0 {
+                    return json_err(400u16, "empty_url", "PostgreSQL URL cannot be empty")
+                }
+                let (steps, history) = try { hydrate_from_history(target_url)? } catch {
+                    e => return json_ok(ConnectResponse {
+                        ok: false,
+                        pg_url: target_url,
+                        is_external: body.is_external,
+                        steps: [],
+                        history: [],
+                        error: e.message,
+                    })
+                }
+                let reply_steps = steps.clone()
+                DevToolsState.switch_db(target_url.clone(), body.is_external, move steps)
+                json_ok(ConnectResponse {
+                    ok: true,
+                    pg_url: target_url,
+                    is_external: body.is_external,
+                    steps: reply_steps,
+                    history,
+                    error: "",
+                })
+            }
+            12u32 => {
+                let (incoming, history) = try { hydrate_from_history(url)? } catch {
+                    e => return json_err(500u16, "sync_error", e.message)
+                }
+                let merged = DevToolsState.merge_external_steps(move incoming)
+                json_ok(TimelineResponse {
+                    steps: merged,
+                    history,
+                    pg_url: url,
+                    is_external: DevToolsState.is_external(),
+                })
+            }
             9u32 => {
                 let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
                 http.serve_file(root, "/index.html", req)
@@ -217,32 +367,58 @@ pub fn main() -> u8 {
     provide { std.sys.Host } {
         let pg_url = std.sys.Env.var("PG_URL") ?? "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
         let ui_dir = std.sys.Env.var("UI_DIR") ?? "ui/dist"
+        let attach_env = std.sys.Env.var("ATTACH") ?? "0"
+        let is_external = attach_env == "1" || attach_env == "true"
         let port_str = std.sys.Env.var("PORT") ?? "8787"
         let port_u64 = std.num.parse_u64(port_str) ?? 8787u64
         let port: u16 = port_u64.to_u16()
 
-        let init_step = try {
-            reset_database(pg_url, false, "step-0")?
-        } catch {
-            e => {
-                std.sys.Stdio.eprintln("Warning: could not initialize baseline mark on $pg_url: ${e.message}")
-                StepDto {
-                    id: 0u64,
-                    mark: "step-0",
-                    label: "@@INIT",
-                    sql: "-- Initial database baseline",
-                    timestamp: "",
-                    duration_ms: 0u64,
-                    error: "",
-                    results: [],
-                    table_changes: [],
-                    row_diffs: [],
+        let init_steps: Vec<StepDto> = if is_external {
+            let (hydrated, _) = try { hydrate_from_history(pg_url)? } catch {
+                e => {
+                    std.sys.Stdio.eprintln("Warning: could not hydrate history from $pg_url: ${e.message}")
+                    let fallback_steps: Vec<StepDto> = [StepDto {
+                        id: 0u64,
+                        mark: "now",
+                        label: "@@NOW",
+                        sql: "-- Connected to external database",
+                        timestamp: "",
+                        duration_ms: 0u64,
+                        error: "",
+                        results: [],
+                        table_changes: [],
+                        row_diffs: [],
+                    }]
+                    let empty_h: Vec<HistoryEntryDto> = []
+                    (fallback_steps, empty_h)
                 }
             }
+            hydrated
+        } else {
+            let init_step = try {
+                reset_database(pg_url, false, "step-0")?
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("Warning: could not initialize baseline mark on $pg_url: ${e.message}")
+                    StepDto {
+                        id: 0u64,
+                        mark: "step-0",
+                        label: "@@INIT",
+                        sql: "-- Initial database baseline",
+                        timestamp: "",
+                        duration_ms: 0u64,
+                        error: "",
+                        results: [],
+                        table_changes: [],
+                        row_diffs: [],
+                    }
+                }
+            }
+            [init_step]
         }
 
-        std.sys.Stdio.eprintln("SQL Redux DevTools listening on http://127.0.0.1:$port (blood-pg: $pg_url)")
-        provide { DevToolsState.Live(pg_url, ui_dir, move init_step), App.Server } {
+        std.sys.Stdio.eprintln("SQL Redux DevTools listening on http://127.0.0.1:$port (blood-pg: $pg_url, external: $is_external)")
+        provide { DevToolsState.Live(pg_url, ui_dir, is_external, move init_steps), App.Server } {
             let ok = try { http.serve(port)?; true } catch {
                 std.sys.IoError { .. } => {
                     std.sys.Stdio.eprintln("Server I/O error on port $port")

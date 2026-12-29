@@ -113,9 +113,29 @@ pub fn fetch_history(pg_url: str) -> Vec<HistoryEntryDto> needs { std.sys.Net, s
     out
 }
 
+priv fn since_clause(target: str) -> str fails { DbError } {
+    if target.starts_with("at:") {
+        let ts = target[3..].clone()
+        let lit = try { pg.quote_literal(ts)? } catch { e => fail DbError { message: pg_err_text(e) } }
+        "SINCE $lit"
+    } else {
+        let lit = try { pg.quote_literal(target)? } catch { e => fail DbError { message: pg_err_text(e) } }
+        "SINCE MARK $lit"
+    }
+}
+
+priv fn as_of_literal(target: str) -> str {
+    if target.starts_with("at:") {
+        let ts = target[3..].clone()
+        pg.quote_literal(ts) ?? "'$ts'"
+    } else {
+        pg.quote_literal("mark $target") ?? "'mark $target'"
+    }
+}
+
 pub fn fetch_changes_on(mut conn: pg.Conn, since_mark: str) -> (Vec<TableChangeDto>, Vec<TableRowDiffDto>) needs { std.sys.Net, std.sys.Poll } fails { DbError } {
-    let lit = try { pg.quote_literal(since_mark)? } catch { e => fail DbError { message: pg_err_text(e) } }
-    let summary_res = try { conn.simple_query("SHOW CHANGES SINCE MARK $lit")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    let clause = since_clause(since_mark)?
+    let summary_res = try { conn.simple_query("SHOW CHANGES $clause")? } catch { e => fail DbError { message: pg_err_text(e) } }
     let table_changes: Vec<TableChangeDto> = []
     let row_diffs: Vec<TableRowDiffDto> = []
 
@@ -144,7 +164,7 @@ pub fn fetch_changes_on(mut conn: pg.Conn, since_mark: str) -> (Vec<TableChangeD
         if kind == "table" && (added > 0i64 || removed > 0i64 || changed > 0i64) {
             let ident = quote_table_name(name)
             let detail_res = try {
-                conn.simple_query("SHOW CHANGES SINCE MARK $lit IN $ident")?
+                conn.simple_query("SHOW CHANGES $clause IN $ident")?
             } catch {
                 pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Protocol(_) | pg.Error.Closed => []
                 _ => []
@@ -255,7 +275,7 @@ pub fn fetch_state_as_of(pg_url: str, mark: str) -> Vec<TableSnapshotDto> needs 
     defer pg.Conn.close(move conn)
 
     if mark.len() > 0 && mark != "now" {
-        let as_of_val = pg.quote_literal("mark $mark") ?? "'mark $mark'"
+        let as_of_val = as_of_literal(mark)
         let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch { e => fail DbError { message: pg_err_text(e) } }
     }
     defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
@@ -306,7 +326,7 @@ pub fn query_as_of(pg_url: str, mark: str, sql: str) -> QueryAsOfResponse needs 
     defer pg.Conn.close(move conn)
 
     if mark.len() > 0 && mark != "now" {
-        let as_of_val = pg.quote_literal("mark $mark") ?? "'mark $mark'"
+        let as_of_val = as_of_literal(mark)
         let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch {
             e => return QueryAsOfResponse {
                 mark: mark.clone(),
@@ -371,4 +391,60 @@ pub fn reset_database(pg_url: str, drop_tables: bool, mark_name: str) -> StepDto
         table_changes: [],
         row_diffs: [],
     }
+}
+
+/// Build timeline steps from an existing blood-pg database's SHOW HISTORY ALL without mutating it.
+pub fn hydrate_from_history(pg_url: str) -> (Vec<StepDto>, Vec<HistoryEntryDto>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let history = fetch_history(pg_url)?
+    let steps: Vec<StepDto> = []
+    let idx: u64 = 0u64
+    for h in history {
+        let ref_key = if h.mark.len() > 0 {
+            h.mark.clone()
+        } else {
+            "at:${h.time}"
+        }
+        let label = if h.event == "begins" {
+            "@@BEGINS"
+        } else if h.mark.len() > 0 {
+            "mark: ${h.mark}"
+        } else {
+            "commit @ ${h.time}"
+        }
+        let sql_note = if h.event == "begins" {
+            "-- Database history begins at ${h.time}"
+        } else if h.mark.len() > 0 {
+            "-- External MARK '${h.mark}' at ${h.time}"
+        } else {
+            "-- External commit at ${h.time}"
+        }
+        steps.push(StepDto {
+            id: idx,
+            mark: ref_key,
+            label,
+            sql: sql_note,
+            timestamp: h.time.clone(),
+            duration_ms: 0u64,
+            error: "",
+            results: [],
+            table_changes: [],
+            row_diffs: [],
+        })
+        idx += 1u64
+    }
+    if steps.len() == 0 {
+        steps.push(StepDto {
+            id: 0u64,
+            mark: "now",
+            label: "@@NOW",
+            sql: "-- Connected to database (no prior history recorded yet)",
+            timestamp: "",
+            duration_ms: 0u64,
+            error: "",
+            results: [],
+            table_changes: [],
+            row_diffs: [],
+        })
+    }
+    (steps, history)
 }

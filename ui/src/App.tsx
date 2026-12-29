@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   LayerCard,
+  LayerDialog,
   Loader,
   Surface,
   Table,
@@ -13,6 +14,7 @@ import {
 } from "@cloudflare/kumo";
 import {
   ArrowCounterClockwiseIcon,
+  ArrowsClockwiseIcon,
   CaretLeftIcon,
   CaretRightIcon,
   ClockCounterClockwiseIcon,
@@ -21,6 +23,7 @@ import {
   GitDiffIcon,
   MoonIcon,
   PlayIcon,
+  PlugsConnectedIcon,
   SkipBackIcon,
   SkipForwardIcon,
   SparkleIcon,
@@ -30,6 +33,7 @@ import {
 } from "@phosphor-icons/react";
 import { DEMO_SCENARIOS, type DemoScenario } from "./demos";
 import type {
+  ConnectResponse,
   DiffResponse,
   HealthResponse,
   QueryAsOfResponse,
@@ -240,6 +244,15 @@ export function App() {
 
   const [asOfResult, setAsOfResult] = useState<QueryAsOfResponse | null>(null);
 
+  const [connectOpen, setConnectOpen] = useState<boolean>(false);
+  const [connectUrl, setConnectUrl] = useState<string>(
+    "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
+  );
+  const [connectExternal, setConnectExternal] = useState<boolean>(true);
+  const [connectError, setConnectError] = useState<string>("");
+  const [syncing, setSyncing] = useState<boolean>(false);
+
+  const isExternal = health?.is_external ?? false;
   const selectedStep = steps[selectedIdx] ?? null;
   const isHistorical = steps.length > 0 && selectedIdx < steps.length - 1;
 
@@ -257,7 +270,9 @@ export function App() {
         fetch("/api/timeline"),
       ]);
       if (hRes.ok) {
-        setHealth(await hRes.json());
+        const h: HealthResponse = await hRes.json();
+        setHealth(h);
+        if (h.pg_url) setConnectUrl(h.pg_url);
       }
       if (tRes.ok) {
         const data: TimelineResponse = await tRes.json();
@@ -284,7 +299,11 @@ export function App() {
     if (!selectedStep?.mark || tab !== "state") return;
     let cancelled = false;
     setStateLoading(true);
-    fetch(`/api/state/${encodeURIComponent(selectedStep.mark)}`)
+    fetch("/api/state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mark: selectedStep.mark }),
+    })
       .then((r) => r.json())
       .then((data: StateResponse) => {
         if (cancelled) return;
@@ -315,7 +334,11 @@ export function App() {
     if (!selectedStep?.mark || tab !== "diff" || diffMode !== "cumulative") return;
     let cancelled = false;
     setCumDiffLoading(true);
-    fetch(`/api/diff/${encodeURIComponent(selectedStep.mark)}`)
+    fetch("/api/diff", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mark: selectedStep.mark }),
+    })
       .then((r) => r.json())
       .then((data: DiffResponse) => {
         if (!cancelled) setCumDiff(data);
@@ -393,6 +416,75 @@ export function App() {
       }
     } catch (err) {
       setExecError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (syncing || busy) return;
+    setSyncing(true);
+    setExecError("");
+    try {
+      const res = await fetch("/api/sync", { method: "POST" });
+      const data: TimelineResponse = await res.json();
+      if (!res.ok) {
+        setExecError("Failed to sync history from blood-pg");
+        return;
+      }
+      setSteps(data.steps);
+      setHealth((prev) => ({
+        ok: true,
+        pg_url: data.pg_url,
+        steps_count: data.steps.length,
+        is_external: data.is_external,
+        ...(prev ? {} : {}),
+      }));
+      if (data.steps.length > 0) {
+        setSelectedIdx((prev) => Math.min(prev, data.steps.length - 1));
+      }
+    } catch (err) {
+      setExecError(String(err));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConnect = async () => {
+    if (!connectUrl.trim() || busy) return;
+    setBusy(true);
+    setConnectError("");
+    setExecError("");
+    setAsOfResult(null);
+    try {
+      const res = await fetch("/api/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pg_url: connectUrl.trim(),
+          is_external: connectExternal,
+        }),
+      });
+      const data: ConnectResponse = await res.json();
+      if (!res.ok || !data.ok) {
+        setConnectError(data.error || "Could not connect to database");
+        return;
+      }
+      setHealth({
+        ok: true,
+        pg_url: data.pg_url,
+        steps_count: data.steps.length,
+        is_external: data.is_external,
+      });
+      setSteps(data.steps);
+      setSelectedIdx(Math.max(0, data.steps.length - 1));
+      setStateSnap(null);
+      setCumDiff(null);
+      setTab(data.is_external ? "state" : "diff");
+      setDiffMode(data.is_external ? "cumulative" : "step");
+      setConnectOpen(false);
+    } catch (err) {
+      setConnectError(String(err));
     } finally {
       setBusy(false);
     }
@@ -530,33 +622,65 @@ export function App() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant={health?.ok ? "success" : "error"}>
-            {health?.ok ? `blood-pg · ${steps.length} marks` : "disconnected"}
+          <Badge variant={health?.ok ? (isExternal ? "info" : "success") : "error"}>
+            {health?.ok
+              ? `${isExternal ? "external" : "local"} · ${steps.length} pts`
+              : "disconnected"}
           </Badge>
 
-          {DEMO_SCENARIOS.map((demo) => (
-            <Button
-              key={demo.id}
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => runDemo(demo)}
-              title={demo.description}
-            >
-              <SparkleIcon size={14} />
-              {demo.name}
-            </Button>
-          ))}
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setConnectError("");
+              setConnectOpen(true);
+            }}
+            title={health?.pg_url || "Connect to an external blood-pg database"}
+          >
+            <PlugsConnectedIcon size={14} />
+            Connect DB
+          </Button>
 
           <Button
-            variant="destructive"
+            variant="secondary"
             size="sm"
-            disabled={busy}
-            onClick={handleReset}
+            disabled={syncing || busy}
+            onClick={handleSync}
+            title="Pull new external commits & marks from SHOW HISTORY ALL"
           >
-            <ArrowCounterClockwiseIcon size={14} />
-            Reset DB
+            <ArrowsClockwiseIcon
+              size={14}
+              className={syncing ? "animate-spin" : ""}
+            />
+            Sync
           </Button>
+
+          {!isExternal &&
+            DEMO_SCENARIOS.map((demo) => (
+              <Button
+                key={demo.id}
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => runDemo(demo)}
+                title={demo.description}
+              >
+                <SparkleIcon size={14} />
+                {demo.name}
+              </Button>
+            ))}
+
+          {!isExternal && (
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={handleReset}
+            >
+              <ArrowCounterClockwiseIcon size={14} />
+              Reset DB
+            </Button>
+          )}
 
           <Button
             variant="ghost"
@@ -653,6 +777,13 @@ export function App() {
                   onClick={() => {
                     setSelectedIdx(idx);
                     setAsOfResult(null);
+                    if (
+                      step.table_changes.length === 0 &&
+                      step.sql.startsWith("-- ") &&
+                      idx < steps.length - 1
+                    ) {
+                      setDiffMode("cumulative");
+                    }
                   }}
                   className={`flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2 text-left transition ${
                     isActive
@@ -1056,6 +1187,86 @@ export function App() {
           </div>
         </main>
       </div>
+
+      {/* Connect External DB Dialog */}
+      <LayerDialog.Root open={connectOpen} onOpenChange={setConnectOpen}>
+        <LayerDialog.Content size="base">
+          <LayerDialog.Title>
+            <span className="flex items-center gap-2">
+              <PlugsConnectedIcon size={18} />
+              Connect to External blood-pg Database
+            </span>
+          </LayerDialog.Title>
+          <div className="mt-4 space-y-4">
+            <p className="m-0 text-xs leading-relaxed text-kumo-subtle">
+              Point SQL Redux DevTools at any running{" "}
+              <code className="font-mono text-kumo-default">blood-pg</code>{" "}
+              server. Existing commits and{" "}
+              <code className="font-mono text-kumo-default">MARK</code>s are
+              hydrated non-destructively from{" "}
+              <code className="font-mono text-kumo-default">
+                SHOW HISTORY ALL
+              </code>
+              .
+            </p>
+
+            <label className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-kumo-default">
+                PostgreSQL Connection URL
+              </span>
+              <Input
+                size="base"
+                className="font-mono text-xs"
+                value={connectUrl}
+                onChange={(e) => setConnectUrl(e.target.value)}
+                placeholder="postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
+              />
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-kumo-default">
+              <input
+                type="checkbox"
+                checked={connectExternal}
+                onChange={(e) => setConnectExternal(e.target.checked)}
+                className="rounded border-kumo-line"
+              />
+              <span>
+                Safe external mode (hides Reset DB &amp; Demo buttons to prevent
+                accidental table drops)
+              </span>
+            </label>
+
+            {connectError && (
+              <Banner
+                variant="error"
+                size="sm"
+                icon={<WarningCircleIcon size={16} />}
+                title="Connection Failed"
+                description={connectError}
+              />
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setConnectOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={busy || !connectUrl.trim()}
+                onClick={handleConnect}
+              >
+                <PlugsConnectedIcon size={14} />
+                {busy ? "Connecting..." : "Connect & Hydrate History"}
+              </Button>
+            </div>
+          </div>
+        </LayerDialog.Content>
+      </LayerDialog.Root>
     </div>
   );
 }

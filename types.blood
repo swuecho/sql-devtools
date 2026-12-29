@@ -65,12 +65,15 @@ pub struct HealthResponse {
     pub ok: bool,
     pub pg_url: str,
     pub steps_count: u64,
+    pub is_external: bool,
 }
 
 @derive(std.Json)
 pub struct TimelineResponse {
     pub steps: Vec<StepDto>,
     pub history: Vec<HistoryEntryDto>,
+    pub pg_url: str,
+    pub is_external: bool,
 }
 
 @derive(std.Json)
@@ -117,6 +120,27 @@ pub struct ResetRequest {
 pub struct ResetResponse {
     pub ok: bool,
     pub step: StepDto,
+}
+
+@derive(std.Json)
+pub struct ConnectRequest {
+    pub pg_url: str,
+    pub is_external: bool = true,
+}
+
+@derive(std.Json)
+pub struct ConnectResponse {
+    pub ok: bool,
+    pub pg_url: str,
+    pub is_external: bool,
+    pub steps: Vec<StepDto>,
+    pub history: Vec<HistoryEntryDto>,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct MarkRequest {
+    pub mark: str,
 }
 
 /// Produce a short human-readable action label from a SQL string when no label is supplied.
