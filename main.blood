@@ -185,76 +185,46 @@ enum Route {
     Static,
 }
 
-fn Route.id(r: Route) -> u32 {
-    match r {
-        .Health => 1u32
-        .Timeline => 2u32
-        .Exec => 3u32
-        .StateGet => 4u32
-        .DiffGet => 5u32
-        .QueryAsOf => 6u32
-        .Reset => 7u32
-        .OptionsApi => 8u32
-        .Index => 9u32
-        .Static => 10u32
-        .Connect => 11u32
-        .Sync => 12u32
-        .StatePost => 13u32
-        .DiffPost => 14u32
-        .Mark => 15u32
-        .Restore => 16u32
-    }
-}
-
-fn Route.from_id(id: u32) -> Option<Route> {
-    match id {
-        1u32 => .Some(.Health)
-        2u32 => .Some(.Timeline)
-        3u32 => .Some(.Exec)
-        4u32 => .Some(.StateGet)
-        5u32 => .Some(.DiffGet)
-        6u32 => .Some(.QueryAsOf)
-        7u32 => .Some(.Reset)
-        8u32 => .Some(.OptionsApi)
-        9u32 => .Some(.Index)
-        10u32 => .Some(.Static)
-        11u32 => .Some(.Connect)
-        12u32 => .Some(.Sync)
-        13u32 => .Some(.StatePost)
-        14u32 => .Some(.DiffPost)
-        15u32 => .Some(.Mark)
-        16u32 => .Some(.Restore)
-        _ => .None
-    }
+fn route_table() -> Vec<(Route, http.Method, str)> {
+    [
+        (.Health, .Get, "/api/health"),
+        (.Timeline, .Get, "/api/timeline"),
+        (.Exec, .Post, "/api/exec"),
+        (.StateGet, .Get, "/api/state/{mark}"),
+        (.StatePost, .Post, "/api/state"),
+        (.DiffGet, .Get, "/api/diff/{mark}"),
+        (.DiffPost, .Post, "/api/diff"),
+        (.QueryAsOf, .Post, "/api/query-as-of"),
+        (.Reset, .Post, "/api/reset"),
+        (.Connect, .Post, "/api/connect"),
+        (.Sync, .Post, "/api/sync"),
+        (.Mark, .Post, "/api/mark"),
+        (.Restore, .Post, "/api/restore"),
+        (.OptionsApi, .Options, "/api/*rest"),
+        (.Index, .Get, "/"),
+        (.Static, .Get, "/assets/*path"),
+    ]
 }
 
 layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/api/health", Route.Health.id())?
-        b.add(.Get, "/api/timeline", Route.Timeline.id())?
-        b.add(.Post, "/api/exec", Route.Exec.id())?
-        b.add(.Get, "/api/state/{mark}", Route.StateGet.id())?
-        b.add(.Post, "/api/state", Route.StatePost.id())?
-        b.add(.Get, "/api/diff/{mark}", Route.DiffGet.id())?
-        b.add(.Post, "/api/diff", Route.DiffPost.id())?
-        b.add(.Post, "/api/query-as-of", Route.QueryAsOf.id())?
-        b.add(.Post, "/api/reset", Route.Reset.id())?
-        b.add(.Post, "/api/connect", Route.Connect.id())?
-        b.add(.Post, "/api/sync", Route.Sync.id())?
-        b.add(.Post, "/api/mark", Route.Mark.id())?
-        b.add(.Post, "/api/restore", Route.Restore.id())?
-        b.add(.Options, "/api/*rest", Route.OptionsApi.id())?
-        b.add(.Get, "/", Route.Index.id())?
-        b.add(.Get, "/assets/*path", Route.Static.id())?
+        let table = route_table()
+        for i in 0u64..table.len() {
+            let (_, method, pattern) = table[i]
+            b.add(method, pattern, i.to_u32())?
+        }
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) {
             return cors_headers(answer)
         }
-        let .Some(route) = Route.from_id(req.route_id()) else {
+        let table = route_table()
+        let idx = req.route_id().to_u64()
+        if idx >= table.len() {
             return json_err(404u16, "not_found", "Unknown route")
         }
+        let route = table[idx].0
         let url = DevToolsState.pg_url()
         let safe_url = redact_pg_url(url)
         match route {
@@ -456,19 +426,14 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
     }
 }
 
-test "Route.id and Route.from_id round-trip uniquely" {
-    let all: Vec<Route> = [
-        .Health, .Timeline, .Exec, .StateGet, .StatePost, .DiffGet, .DiffPost,
-        .QueryAsOf, .Reset, .Connect, .Sync, .Mark, .Restore, .OptionsApi,
-        .Index, .Static,
-    ]
-    let seen: Set<u32> = Set.new<u32>()
-    for r in all {
-        let id = r.id()
-        assert seen.insert(id)
-        assert Route.from_id(id) == .Some(r)
+test "route_table compiles into http.Router without conflicts" {
+    let b = http.RouterBuilder.new()
+    let table = route_table()
+    for i in 0u64..table.len() {
+        let (_, method, pattern) = table[i]
+        b.add(method, pattern, i.to_u32())?
     }
-    assert Route.from_id(999u32) == .None
+    let _ = b.compile()?
 }
 
 pub fn main() -> u8 {
