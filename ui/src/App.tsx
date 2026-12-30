@@ -29,6 +29,7 @@ import {
   SparkleIcon,
   SunIcon,
   TableIcon,
+  TrashIcon,
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { DEMO_SCENARIOS, type DemoScenario } from "./demos";
@@ -48,6 +49,44 @@ import type {
 
 type InspectorTab = "diff" | "state" | "action";
 type DiffMode = "step" | "cumulative";
+
+interface SavedConnection {
+  id: string;
+  name: string;
+  pg_url: string;
+  is_external: boolean;
+}
+
+const SAVED_CONNS_KEY = "sql-devtools-connections";
+
+function loadSavedConnections(): SavedConnection[] {
+  try {
+    const raw = localStorage.getItem(SAVED_CONNS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (c): c is SavedConnection =>
+          Boolean(c && typeof c.pg_url === "string" && typeof c.name === "string")
+      );
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+  return [];
+}
+
+function defaultConnName(url: string, isExternal: boolean): string {
+  try {
+    const u = new URL(url);
+    const hostPort = u.port ? `${u.hostname}:${u.port}` : u.hostname;
+    const db = u.pathname.replace(/^\//, "");
+    if (!isExternal && u.port === "5433") return "Local Playground (:5433)";
+    return db ? `${hostPort}/${db}` : hostPort;
+  } catch {
+    return url.slice(0, 32);
+  }
+}
 
 const TIMELINE_PAGE_SIZE = 25;
 
@@ -254,13 +293,64 @@ export function App() {
   const [asOfResult, setAsOfResult] = useState<QueryAsOfResponse | null>(null);
 
   const [connectOpen, setConnectOpen] = useState<boolean>(false);
+  const [connectName, setConnectName] = useState<string>("");
   const [connectUrl, setConnectUrl] = useState<string>(
     "postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
   );
   const [connectExternal, setConnectExternal] = useState<boolean>(true);
   const [connectError, setConnectError] = useState<string>("");
+  const [savedConnections, setSavedConnections] = useState<SavedConnection[]>(
+    () => loadSavedConnections()
+  );
   const [syncing, setSyncing] = useState<boolean>(false);
   const [timelinePage, setTimelinePage] = useState<number>(1);
+
+  const upsertSavedConnection = useCallback(
+    (pgUrl: string, external: boolean, customName?: string) => {
+      setSavedConnections((prev) => {
+        const trimmedUrl = pgUrl.trim();
+        const existing = prev.find((c) => c.pg_url === trimmedUrl);
+        const name =
+          customName?.trim() ||
+          existing?.name ||
+          defaultConnName(trimmedUrl, external);
+        const next: SavedConnection[] = existing
+          ? prev.map((c) =>
+              c.pg_url === trimmedUrl
+                ? { ...c, name, is_external: external }
+                : c
+            )
+          : [
+              ...prev,
+              {
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                name,
+                pg_url: trimmedUrl,
+                is_external: external,
+              },
+            ];
+        try {
+          localStorage.setItem(SAVED_CONNS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+
+  const removeSavedConnection = useCallback((id: string) => {
+    setSavedConnections((prev) => {
+      const next = prev.filter((c) => c.id !== id);
+      try {
+        localStorage.setItem(SAVED_CONNS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
 
   const isExternal = health?.is_external ?? false;
   const selectedStep = steps[selectedIdx] ?? null;
@@ -313,7 +403,10 @@ export function App() {
       if (hRes.ok) {
         const h: HealthResponse = await hRes.json();
         setHealth(h);
-        if (h.pg_url) setConnectUrl(h.pg_url);
+        if (h.pg_url) {
+          setConnectUrl(h.pg_url);
+          upsertSavedConnection(h.pg_url, h.is_external);
+        }
       }
       if (tRes.ok) {
         const data: TimelineResponse = await tRes.json();
@@ -491,8 +584,13 @@ export function App() {
     }
   };
 
-  const handleConnect = async () => {
-    if (!connectUrl.trim() || busy) return;
+  const connectToDatabase = async (
+    targetUrl: string,
+    external: boolean,
+    customName?: string
+  ) => {
+    const trimmed = targetUrl.trim();
+    if (!trimmed || busy) return;
     setBusy(true);
     setConnectError("");
     setExecError("");
@@ -502,21 +600,26 @@ export function App() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          pg_url: connectUrl.trim(),
-          is_external: connectExternal,
+          pg_url: trimmed,
+          is_external: external,
         }),
       });
       const data: ConnectResponse = await res.json();
       if (!res.ok || !data.ok) {
-        setConnectError(data.error || "Could not connect to database");
+        const msg = data.error || "Could not connect to database";
+        setConnectError(msg);
+        setExecError(msg);
         return;
       }
+      upsertSavedConnection(data.pg_url, data.is_external, customName);
       setHealth({
         ok: true,
         pg_url: data.pg_url,
         steps_count: data.steps.length,
         is_external: data.is_external,
       });
+      setConnectUrl(data.pg_url);
+      setConnectName("");
       setSteps(data.steps);
       setSelectedIdx(Math.max(0, data.steps.length - 1));
       setStateSnap(null);
@@ -525,10 +628,16 @@ export function App() {
       setDiffMode(data.is_external ? "cumulative" : "step");
       setConnectOpen(false);
     } catch (err) {
-      setConnectError(String(err));
+      const msg = String(err);
+      setConnectError(msg);
+      setExecError(msg);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleConnect = async () => {
+    await connectToDatabase(connectUrl, connectExternal, connectName);
   };
 
   const handleReset = async () => {
@@ -669,11 +778,35 @@ export function App() {
               : "disconnected"}
           </Badge>
 
+          {savedConnections.length > 0 && (
+            <select
+              aria-label="Switch saved database connection"
+              className="h-8 max-w-[210px] truncate rounded-lg border border-kumo-line bg-kumo-control px-2.5 font-mono text-xs text-kumo-default outline-none focus:border-kumo-ring"
+              disabled={busy}
+              value={health?.pg_url ?? ""}
+              onChange={(e) => {
+                const chosen = savedConnections.find(
+                  (c) => c.pg_url === e.target.value
+                );
+                if (chosen && chosen.pg_url !== health?.pg_url) {
+                  connectToDatabase(chosen.pg_url, chosen.is_external, chosen.name);
+                }
+              }}
+            >
+              {savedConnections.map((c) => (
+                <option key={c.id} value={c.pg_url}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <Button
             variant="secondary"
             size="sm"
             onClick={() => {
               setConnectError("");
+              setConnectName("");
               setConnectOpen(true);
             }}
             title={health?.pg_url || "Connect to an external blood-pg database"}
@@ -1280,27 +1413,110 @@ export function App() {
           </LayerDialog.Description>
           <LayerDialog.Body>
             <div className="space-y-4">
-              <Input
-                size="base"
-                label="PostgreSQL Connection URL"
-                className="font-mono text-xs"
-                value={connectUrl}
-                onChange={(e) => setConnectUrl(e.target.value)}
-                placeholder="postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
-              />
+              {savedConnections.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-kumo-subtle uppercase tracking-wider">
+                    Saved Connections
+                  </div>
+                  <div className="max-h-44 space-y-1.5 overflow-y-auto">
+                    {savedConnections.map((conn) => {
+                      const isCurrent = health?.pg_url === conn.pg_url;
+                      return (
+                        <div
+                          key={conn.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 ${
+                            isCurrent
+                              ? "border-kumo-brand bg-kumo-brand/10"
+                              : "border-kumo-line bg-kumo-canvas"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-kumo-default">
+                                {conn.name}
+                              </span>
+                              <Badge
+                                variant={
+                                  conn.is_external ? "info" : "success"
+                                }
+                              >
+                                {conn.is_external ? "external" : "local"}
+                              </Badge>
+                              {isCurrent && (
+                                <Badge variant="secondary">active</Badge>
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-kumo-subtle">
+                              {conn.pg_url}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {!isCurrent && (
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() =>
+                                  connectToDatabase(
+                                    conn.pg_url,
+                                    conn.is_external,
+                                    conn.name
+                                  )
+                                }
+                              >
+                                Switch
+                              </Button>
+                            )}
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={busy}
+                              onClick={() => removeSavedConnection(conn.id)}
+                              title="Remove saved connection"
+                            >
+                              <TrashIcon size={14} />
+                            </Button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
-              <label className="flex cursor-pointer items-center gap-2 text-xs text-kumo-default">
-                <input
-                  type="checkbox"
-                  checked={connectExternal}
-                  onChange={(e) => setConnectExternal(e.target.checked)}
-                  className="rounded border-kumo-line"
+              <div className="space-y-3 border-t border-kumo-line pt-3">
+                <div className="text-xs font-semibold text-kumo-subtle uppercase tracking-wider">
+                  Add / Connect New Database
+                </div>
+                <Input
+                  size="base"
+                  label="Connection Name (optional)"
+                  value={connectName}
+                  onChange={(e) => setConnectName(e.target.value)}
+                  placeholder="e.g. Northwind (:5434)"
                 />
-                <span>
-                  Safe external mode (hides Reset DB &amp; Demo buttons to prevent
-                  accidental table drops)
-                </span>
-              </label>
+                <Input
+                  size="base"
+                  label="PostgreSQL Connection URL"
+                  className="font-mono text-xs"
+                  value={connectUrl}
+                  onChange={(e) => setConnectUrl(e.target.value)}
+                  placeholder="postgres://postgres@127.0.0.1:5434/postgres?sslmode=disable"
+                />
+
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-kumo-default">
+                  <input
+                    type="checkbox"
+                    checked={connectExternal}
+                    onChange={(e) => setConnectExternal(e.target.checked)}
+                    className="rounded border-kumo-line"
+                  />
+                  <span>
+                    Safe external mode (hides Reset DB &amp; Demo buttons to
+                    prevent accidental table drops)
+                  </span>
+                </label>
+              </div>
 
               {connectError && (
                 <Banner
@@ -1319,7 +1535,7 @@ export function App() {
               disabled={busy || !connectUrl.trim()}
               onClick={handleConnect}
             >
-              Connect &amp; Hydrate History
+              Connect &amp; Save
             </LayerDialog.Action>
           </LayerDialog.Actions>
         </LayerDialog.Content>
