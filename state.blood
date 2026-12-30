@@ -1,0 +1,151 @@
+namespace sql_devtools
+
+struct StoreState {
+    pg_url: str,
+    ui_dir: str,
+    is_external: bool,
+    steps: Vec<StepDto>,
+    next_id: u64,
+    epoch: u64,
+}
+
+pub service DevToolsState {
+    fn pg_url() -> str
+    fn is_external() -> bool
+    fn ui_dir() -> str
+    fn get_steps() -> Vec<StepDto>
+    fn next_step_info() -> (u64, str)
+    fn push_step(move step: StepDto)
+    fn reset_with(move init_step: StepDto)
+    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>)
+    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto>
+    fn next_epoch() -> u64
+}
+
+priv fn new_store_state(
+    pg_url_init: str,
+    ui_dir_init: str,
+    is_external_init: bool,
+    move init_steps: Vec<StepDto>,
+) -> std.sync.Shared<std.sync.Mutex<StoreState>> {
+    let next_id = init_steps.len()
+    std.sync.Shared.new_mutex<StoreState>(
+        StoreState {
+            pg_url: pg_url_init.clone(),
+            ui_dir: ui_dir_init.clone(),
+            is_external: is_external_init,
+            steps: init_steps,
+            next_id,
+            epoch: 0u64,
+        }
+    )
+}
+
+pub layer DevToolsState.Live(
+    pg_url_init: str,
+    ui_dir_init: str,
+    is_external_init: bool,
+    move init_steps: Vec<StepDto>,
+): DevToolsState {
+    let state: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store_state(
+        pg_url_init,
+        ui_dir_init,
+        is_external_init,
+        move init_steps,
+    )
+
+    fn pg_url() -> str {
+        std.sync.Shared.with_mutex(state, { s => s.pg_url.clone() })
+    }
+
+    fn is_external() -> bool {
+        std.sync.Shared.with_mutex(state, { s => s.is_external })
+    }
+
+    fn ui_dir() -> str {
+        std.sync.Shared.with_mutex(state, { s => s.ui_dir.clone() })
+    }
+
+    fn get_steps() -> Vec<StepDto> {
+        std.sync.Shared.with_mutex(state, { s => s.steps.clone() })
+    }
+
+    fn next_step_info() -> (u64, str) {
+        std.sync.Shared.with_mutex(state, { s =>
+            let prev = ""
+            let i = s.steps.len()
+            while i > 0u64 {
+                i -= 1u64
+                if s.steps[i].mark.len() > 0 && s.steps[i].mark != "now" {
+                    prev = s.steps[i].mark.clone()
+                    break
+                }
+            }
+            (s.next_id, prev)
+        })
+    }
+
+    fn push_step(move step: StepDto) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.steps.push(move step)
+            s.next_id += 1u64
+        })
+    }
+
+    fn reset_with(move init_step: StepDto) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.steps = [init_step]
+            s.next_id = 1u64
+        })
+    }
+
+    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>) {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.pg_url = new_url
+            s.is_external = external
+            s.next_id = new_steps.len()
+            s.steps = new_steps
+        })
+    }
+
+    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto> {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            let merged: Vec<StepDto> = []
+            let idx: u64 = 0u64
+            for inc in incoming {
+                let found: Option<StepDto> = .None
+                for existing in s.steps {
+                    if existing.mark == inc.mark && existing.sql.len() > 0 && !existing.sql.starts_with("-- External") {
+                        found = .Some(existing.clone())
+                        break
+                    }
+                }
+                match found {
+                    .Some(ex) => {
+                        let item = ex.clone()
+                        item.id = idx
+                        merged.push(move item)
+                    }
+                    .None => {
+                        let item = inc.clone()
+                        item.id = idx
+                        merged.push(move item)
+                    }
+                }
+                idx += 1u64
+            }
+            s.steps = merged.clone()
+            if idx > s.next_id {
+                s.next_id = idx
+            }
+            merged
+        })
+    }
+
+    fn next_epoch() -> u64 {
+        std.sync.Shared.with_mutex(state, { mut s =>
+            s.epoch += 1u64
+            s.epoch
+        })
+    }
+}

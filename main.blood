@@ -1,459 +1,51 @@
 namespace sql_devtools
 
-struct StoreState {
-    pg_url: str,
-    ui_dir: str,
-    is_external: bool,
-    steps: Vec<StepDto>,
-    next_id: u64,
-    epoch: u64,
-}
-
-@derive(std.Json, Eq, Show)
-pub struct ApiError {
-    pub status: u16,
-    pub message: str,
-}
-
-impl http.Status for ApiError {
-    fn status(e: Self) -> u16 { e.status }
-}
-
-priv fn bad_request(message: str) -> ApiError {
-    ApiError { status: 400u16, message: message.clone() }
-}
-
-priv fn server_error(message: str) -> ApiError {
-    ApiError { status: 500u16, message: message.clone() }
-}
-
-service DevToolsState {
-    fn pg_url() -> str
-    fn is_external() -> bool
-    fn ui_dir() -> str
-    fn get_steps() -> Vec<StepDto>
-    fn next_step_info() -> (u64, str)
-    fn push_step(move step: StepDto)
-    fn reset_with(move init_step: StepDto)
-    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>)
-    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto>
-    fn next_epoch() -> u64
-}
-
-priv fn new_store_state(
-    pg_url_init: str,
-    ui_dir_init: str,
-    is_external_init: bool,
-    move init_steps: Vec<StepDto>,
-) -> std.sync.Shared<std.sync.Mutex<StoreState>> {
-    let next_id = init_steps.len()
-    std.sync.Shared.new_mutex<StoreState>(
-        StoreState {
-            pg_url: pg_url_init.clone(),
-            ui_dir: ui_dir_init.clone(),
-            is_external: is_external_init,
-            steps: init_steps,
-            next_id,
-            epoch: 0u64,
-        }
-    )
-}
-
-layer DevToolsState.Live(
-    pg_url_init: str,
-    ui_dir_init: str,
-    is_external_init: bool,
-    move init_steps: Vec<StepDto>,
-): DevToolsState {
-    let state: std.sync.Shared<std.sync.Mutex<StoreState>> = new_store_state(
-        pg_url_init,
-        ui_dir_init,
-        is_external_init,
-        move init_steps,
-    )
-
-    fn pg_url() -> str {
-        std.sync.Shared.with_mutex(state, { s => s.pg_url.clone() })
-    }
-
-    fn is_external() -> bool {
-        std.sync.Shared.with_mutex(state, { s => s.is_external })
-    }
-
-    fn ui_dir() -> str {
-        std.sync.Shared.with_mutex(state, { s => s.ui_dir.clone() })
-    }
-
-    fn get_steps() -> Vec<StepDto> {
-        std.sync.Shared.with_mutex(state, { s => s.steps.clone() })
-    }
-
-    fn next_step_info() -> (u64, str) {
-        std.sync.Shared.with_mutex(state, { s =>
-            let prev = ""
-            let i = s.steps.len()
-            while i > 0u64 {
-                i -= 1u64
-                if s.steps[i].mark.len() > 0 && s.steps[i].mark != "now" {
-                    prev = s.steps[i].mark.clone()
-                    break
-                }
-            }
-            (s.next_id, prev)
-        })
-    }
-
-    fn push_step(move step: StepDto) {
-        std.sync.Shared.with_mutex(state, { mut s =>
-            s.steps.push(move step)
-            s.next_id += 1u64
-        })
-    }
-
-    fn reset_with(move init_step: StepDto) {
-        std.sync.Shared.with_mutex(state, { mut s =>
-            s.steps = [init_step]
-            s.next_id = 1u64
-        })
-    }
-
-    fn switch_db(move new_url: str, external: bool, move new_steps: Vec<StepDto>) {
-        std.sync.Shared.with_mutex(state, { mut s =>
-            s.pg_url = new_url
-            s.is_external = external
-            s.next_id = new_steps.len()
-            s.steps = new_steps
-        })
-    }
-
-    fn merge_external_steps(move incoming: Vec<StepDto>) -> Vec<StepDto> {
-        std.sync.Shared.with_mutex(state, { mut s =>
-            let merged: Vec<StepDto> = []
-            let idx: u64 = 0u64
-            for inc in incoming {
-                let found: Option<StepDto> = .None
-                for existing in s.steps {
-                    if existing.mark == inc.mark && existing.sql.len() > 0 && !existing.sql.starts_with("-- External") {
-                        found = .Some(existing.clone())
-                        break
-                    }
-                }
-                match found {
-                    .Some(ex) => {
-                        let item = ex.clone()
-                        item.id = idx
-                        merged.push(move item)
-                    }
-                    .None => {
-                        let item = inc.clone()
-                        item.id = idx
-                        merged.push(move item)
-                    }
-                }
-                idx += 1u64
-            }
-            s.steps = merged.clone()
-            if idx > s.next_id {
-                s.next_id = idx
-            }
-            merged
-        })
-    }
-
-    fn next_epoch() -> u64 {
-        std.sync.Shared.with_mutex(state, { mut s =>
-            s.epoch += 1u64
-            s.epoch
-        })
-    }
-}
-
-/// SQL Redux DevTools HTTP API powered by blood-pg.
-@derive(http.Api)
-service DevToolsApi {
-    @http.get(path: "/api/health")
-    fn health() -> HealthResponse
-
-    @http.get(path: "/api/timeline")
-    fn timeline() -> TimelineResponse
-
-    @http.post(path: "/api/exec")
-    @http.body(body)
-    fn exec(body: ExecRequest) -> StepDto fails { ApiError }
-
-    @http.get(path: "/api/state/{mark}")
-    fn state_get(mark: str) -> StateResponse
-
-    @http.post(path: "/api/state")
-    @http.body(body)
-    fn state_post(body: StateRequest) -> StateResponse
-
-    @http.get(path: "/api/diff/{mark}")
-    fn diff_get(mark: str) -> DiffResponse fails { ApiError }
-
-    @http.post(path: "/api/diff")
-    @http.body(body)
-    fn diff_post(body: MarkRequest) -> DiffResponse fails { ApiError }
-
-    @http.post(path: "/api/query-as-of")
-    @http.body(body)
-    fn query_as_of_ep(body: QueryAsOfRequest) -> QueryAsOfResponse
-
-    @http.post(path: "/api/reset")
-    @http.body(body)
-    fn reset(body: ResetRequest) -> ResetResponse fails { ApiError }
-
-    @http.post(path: "/api/connect")
-    @http.body(body)
-    fn connect(body: ConnectRequest) -> ConnectResponse fails { ApiError }
-
-    @http.post(path: "/api/sync")
-    fn sync() -> TimelineResponse fails { ApiError }
-
-    @http.post(path: "/api/mark")
-    @http.body(body)
-    fn mark(body: CreateMarkRequest) -> CreateMarkResponse fails { ApiError }
-
-    @http.post(path: "/api/restore")
-    @http.body(body)
-    fn restore(body: RestoreRequest) -> RestoreResponse
-
-    @http.options(path: "/api/*rest")
-    fn options_api(rest: str) -> http.Response
-
-    @http.get(path: "/")
-    @http.request(req)
-    fn index(req: http.Request) -> http.Response
-
-    @http.get(path: "/assets/*path")
-    @http.request(req)
-    fn asset(path: str, req: http.Request) -> http.Response
-}
-
-layer DevToolsApi.Live: DevToolsApi needs { DevToolsState, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
-    fn health() -> HealthResponse {
-        let steps = DevToolsState.get_steps()
-        HealthResponse {
-            ok: true,
-            pg_url: redact_pg_url(DevToolsState.pg_url()),
-            steps_count: steps.len(),
-            is_external: DevToolsState.is_external(),
-        }
-    }
-
-    fn timeline() -> TimelineResponse {
-        let url = DevToolsState.pg_url()
-        let steps = DevToolsState.get_steps()
-        let history = try { fetch_history(url)? } catch { DbError { .. } => [] }
-        TimelineResponse {
-            steps,
-            history,
-            pg_url: redact_pg_url(url),
-            is_external: DevToolsState.is_external(),
-        }
-    }
-
-    fn exec(body: ExecRequest) -> StepDto fails { ApiError } {
-        if body.sql.trim().len() == 0 {
-            fail bad_request("SQL statement cannot be empty")
-        }
-        let url = DevToolsState.pg_url()
-        let (step_id, prev_mark) = DevToolsState.next_step_info()
-        let step = try {
-            exec_step(url, step_id, prev_mark, body.sql, body.label)?
-        } catch {
-            e => fail server_error(e.message)
-        }
-        let reply = step.clone()
-        if step.error.len() == 0 {
-            DevToolsState.push_step(move step)
-        }
-        reply
-    }
-
-    fn state_get(mark: str) -> StateResponse {
-        let url = DevToolsState.pg_url()
-        let (tables, active) = try { fetch_state_as_of(url, mark, "", 50u64, 0u64)? } catch {
-            e => return StateResponse { mark: mark.clone(), tables: [], active_table: .None, error: e.message }
-        }
-        StateResponse { mark: mark.clone(), tables, active_table: active, error: "" }
-    }
-
-    fn state_post(body: StateRequest) -> StateResponse {
-        let url = DevToolsState.pg_url()
-        let (tables, active) = try {
-            fetch_state_as_of(url, body.mark, body.table, body.limit, body.offset)?
-        } catch {
-            e => return StateResponse { mark: body.mark.clone(), tables: [], active_table: .None, error: e.message }
-        }
-        StateResponse { mark: body.mark.clone(), tables, active_table: active, error: "" }
-    }
-
-    fn diff_get(mark: str) -> DiffResponse fails { ApiError } {
-        if mark.len() == 0 {
-            fail bad_request("Mark name is required")
-        }
-        let url = DevToolsState.pg_url()
-        let (table_changes, row_diffs) = try { fetch_diff_vs_head(url, mark)? } catch {
-            e => return DiffResponse { mark: mark.clone(), table_changes: [], row_diffs: [], error: e.message }
-        }
-        DiffResponse { mark: mark.clone(), table_changes, row_diffs, error: "" }
-    }
-
-    fn diff_post(body: MarkRequest) -> DiffResponse fails { ApiError } {
-        if body.mark.len() == 0 {
-            fail bad_request("Mark name is required")
-        }
-        let url = DevToolsState.pg_url()
-        let (table_changes, row_diffs) = try { fetch_diff_vs_head(url, body.mark)? } catch {
-            e => return DiffResponse { mark: body.mark.clone(), table_changes: [], row_diffs: [], error: e.message }
-        }
-        DiffResponse { mark: body.mark.clone(), table_changes, row_diffs, error: "" }
-    }
-
-    fn query_as_of_ep(body: QueryAsOfRequest) -> QueryAsOfResponse {
-        query_as_of(DevToolsState.pg_url(), body.mark, body.sql)
-    }
-
-    fn reset(body: ResetRequest) -> ResetResponse fails { ApiError } {
-        let url = DevToolsState.pg_url()
-        let ep = DevToolsState.next_epoch()
-        let mark_name = "s${ep}-0"
-        let step = try {
-            reset_database(url, body.drop_tables, mark_name)?
-        } catch {
-            e => fail server_error(e.message)
-        }
-        let reply = step.clone()
-        DevToolsState.reset_with(move step)
-        ResetResponse { ok: true, step: reply }
-    }
-
-    fn connect(body: ConnectRequest) -> ConnectResponse fails { ApiError } {
-        let target_url = body.pg_url.trim()
-        if target_url.len() == 0 {
-            fail bad_request("PostgreSQL URL cannot be empty")
-        }
-        let display_target = redact_pg_url(target_url)
-        let (steps, history) = try { hydrate_from_history(target_url)? } catch {
-            e => return ConnectResponse {
-                ok: false,
-                pg_url: display_target,
-                is_external: body.is_external,
-                steps: [],
-                history: [],
-                error: e.message,
-            }
-        }
-        let reply_steps = steps.clone()
-        DevToolsState.switch_db(target_url.clone(), body.is_external, move steps)
-        ConnectResponse {
-            ok: true,
-            pg_url: display_target,
-            is_external: body.is_external,
-            steps: reply_steps,
-            history,
-            error: "",
-        }
-    }
-
-    fn sync() -> TimelineResponse fails { ApiError } {
-        let url = DevToolsState.pg_url()
-        let (incoming, history) = try { hydrate_from_history(url)? } catch {
-            e => fail server_error(e.message)
-        }
-        let merged = DevToolsState.merge_external_steps(move incoming)
-        TimelineResponse {
-            steps: merged,
-            history,
-            pg_url: redact_pg_url(url),
-            is_external: DevToolsState.is_external(),
-        }
-    }
-
-    fn mark(body: CreateMarkRequest) -> CreateMarkResponse fails { ApiError } {
-        let name = body.name.trim()
-        if name.len() == 0 {
-            fail bad_request("Mark name cannot be empty")
-        }
-        let url = DevToolsState.pg_url()
-        let (step_id, _) = DevToolsState.next_step_info()
-        let step = try { create_named_mark(url, step_id, name)? } catch {
-            e => return CreateMarkResponse {
-                ok: false,
-                step: StepDto {
-                    id: step_id,
-                    mark: "",
-                    is_mark: false,
-                    label: "",
-                    sql: "",
+priv fn init_timeline(pg_url: str, is_external: bool) -> Vec<StepDto> needs { std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    if is_external {
+        let (hydrated, _) = try { hydrate_from_history(pg_url)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("Warning: could not hydrate history from ${redact_pg_url(pg_url)}: ${e.message}")
+                let fallback_steps: Vec<StepDto> = [StepDto {
+                    id: 0u64,
+                    mark: "now",
+                    is_mark: true,
+                    label: "@@NOW",
+                    sql: "-- Connected to external database",
                     timestamp: "",
                     duration_ms: 0u64,
-                    error: e.message.clone(),
+                    error: "",
                     results: [],
                     table_changes: [],
                     row_diffs: [],
-                },
-                error: e.message,
+                }]
+                let empty_h: Vec<HistoryEntryDto> = []
+                (fallback_steps, empty_h)
             }
         }
-        let reply = step.clone()
-        DevToolsState.push_step(move step)
-        CreateMarkResponse { ok: true, step: reply, error: "" }
+        return hydrated
     }
 
-    fn restore(body: RestoreRequest) -> RestoreResponse {
-        let (file, ts) = try { restore_to_file(DevToolsState.pg_url(), body.mark, body.filename)? } catch {
-            e => return RestoreResponse { ok: false, file: "", time: "", error: e.message }
+    let init_step = try {
+        reset_database(pg_url, false, "step-0")?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("Warning: could not initialize baseline mark on ${redact_pg_url(pg_url)}: ${e.message}")
+            StepDto {
+                id: 0u64,
+                mark: "step-0",
+                is_mark: true,
+                label: "@@INIT",
+                sql: "-- Initial database baseline",
+                timestamp: "",
+                duration_ms: 0u64,
+                error: "",
+                results: [],
+                table_changes: [],
+                row_diffs: [],
+            }
         }
-        RestoreResponse { ok: true, file, time: ts, error: "" }
     }
-
-    fn options_api(_rest: str) -> http.Response {
-        http.Response.no_content()
-            .with_header("Access-Control-Allow-Origin", "*")
-            .with_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            .with_header("Access-Control-Allow-Headers", "Content-Type")
-    }
-
-    fn index(req: http.Request) -> http.Response {
-        let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
-        http.serve_file(root, "/index.html", req)
-    }
-
-    fn asset(path: str, req: http.Request) -> http.Response {
-        let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
-        http.serve_file(root, "/assets/$path", req)
-    }
-}
-
-test "DevToolsApi health endpoint works over loopback without a socket" {
-    let init_step = StepDto {
-        id: 0u64,
-        mark: "step-0",
-        is_mark: true,
-        label: "@@INIT",
-        sql: "-- baseline",
-        timestamp: "",
-        duration_ms: 0u64,
-        error: "",
-        results: [],
-        table_changes: [],
-        row_diffs: [],
-    }
-    provide {
-        std.sys.Host,
-        DevToolsState.Live("postgres://hwu:secret@127.0.0.1:5433/postgres", "ui/dist", false, [init_step]),
-        DevToolsApi.Live,
-        DevToolsApi.Http.App,
-        http.Call.Loopback,
-    } {
-        let api = DevToolsApi.Http.Client { base: "http://local" }
-        let h = api.health()?
-        assert h.ok
-        assert h.steps_count == 1u64
-        assert h.pg_url == "postgres://hwu:****@127.0.0.1:5433/postgres"
-    }
+    [init_step]
 }
 
 pub fn main() -> u8 {
@@ -466,51 +58,7 @@ pub fn main() -> u8 {
         let port_u64 = std.num.parse_u64(port_str) ?? 8787u64
         let port: u16 = port_u64.to_u16()
 
-        let init_steps: Vec<StepDto> = if is_external {
-            let (hydrated, _) = try { hydrate_from_history(pg_url)? } catch {
-                e => {
-                    std.sys.Stdio.eprintln("Warning: could not hydrate history from ${redact_pg_url(pg_url)}: ${e.message}")
-                    let fallback_steps: Vec<StepDto> = [StepDto {
-                        id: 0u64,
-                        mark: "now",
-                        is_mark: true,
-                        label: "@@NOW",
-                        sql: "-- Connected to external database",
-                        timestamp: "",
-                        duration_ms: 0u64,
-                        error: "",
-                        results: [],
-                        table_changes: [],
-                        row_diffs: [],
-                    }]
-                    let empty_h: Vec<HistoryEntryDto> = []
-                    (fallback_steps, empty_h)
-                }
-            }
-            hydrated
-        } else {
-            let init_step = try {
-                reset_database(pg_url, false, "step-0")?
-            } catch {
-                e => {
-                    std.sys.Stdio.eprintln("Warning: could not initialize baseline mark on ${redact_pg_url(pg_url)}: ${e.message}")
-                    StepDto {
-                        id: 0u64,
-                        mark: "step-0",
-                        is_mark: true,
-                        label: "@@INIT",
-                        sql: "-- Initial database baseline",
-                        timestamp: "",
-                        duration_ms: 0u64,
-                        error: "",
-                        results: [],
-                        table_changes: [],
-                        row_diffs: [],
-                    }
-                }
-            }
-            [init_step]
-        }
+        let init_steps = init_timeline(pg_url, is_external)
 
         std.sys.Stdio.eprintln("SQL Redux DevTools listening on http://127.0.0.1:$port (blood-pg: ${redact_pg_url(pg_url)}, external: $is_external)")
         provide {
