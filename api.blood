@@ -45,6 +45,14 @@ pub service DevToolsApi {
     @http.body(body)
     fn diff_post(body: MarkRequest) -> DiffResponse fails { ApiError }
 
+    @http.post(path: "/api/diff-range")
+    @http.body(body)
+    fn diff_range(body: DiffRangeRequest) -> DiffRangeResponse fails { ApiError }
+
+    @http.post(path: "/api/schema")
+    @http.body(body)
+    fn schema_post(body: MarkRequest) -> SchemaResponse
+
     @http.post(path: "/api/query-as-of")
     @http.body(body)
     fn query_as_of_ep(body: QueryAsOfRequest) -> QueryAsOfResponse
@@ -159,6 +167,39 @@ pub layer DevToolsApi.Live: DevToolsApi needs { DevToolsState, std.sys.Fs, std.s
             e => return DiffResponse { mark: body.mark.clone(), table_changes: [], row_diffs: [], error: e.message }
         }
         DiffResponse { mark: body.mark.clone(), table_changes, row_diffs, error: "" }
+    }
+
+    fn diff_range(body: DiffRangeRequest) -> DiffRangeResponse fails { ApiError } {
+        if body.from_mark.len() == 0 {
+            fail bad_request("from_mark is required")
+        }
+        let url = DevToolsState.pg_url()
+        let (table_changes, row_diffs) = try {
+            fetch_diff_range(url, body.from_mark, body.to_mark)?
+        } catch {
+            e => return DiffRangeResponse {
+                from_mark: body.from_mark.clone(),
+                to_mark: body.to_mark.clone(),
+                table_changes: [],
+                row_diffs: [],
+                error: e.message,
+            }
+        }
+        DiffRangeResponse {
+            from_mark: body.from_mark.clone(),
+            to_mark: body.to_mark.clone(),
+            table_changes,
+            row_diffs,
+            error: "",
+        }
+    }
+
+    fn schema_post(body: MarkRequest) -> SchemaResponse {
+        let url = DevToolsState.pg_url()
+        let tables = try { fetch_schema_as_of(url, body.mark)? } catch {
+            e => return SchemaResponse { mark: body.mark.clone(), tables: [], error: e.message }
+        }
+        SchemaResponse { mark: body.mark.clone(), tables, error: "" }
     }
 
     fn query_as_of_ep(body: QueryAsOfRequest) -> QueryAsOfResponse {

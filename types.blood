@@ -188,6 +188,49 @@ pub struct RestoreResponse {
     pub error: str,
 }
 
+@derive(std.Json)
+pub struct DiffRangeRequest {
+    pub from_mark: str,
+    pub to_mark: str = "",
+}
+
+@derive(std.Json)
+pub struct DiffRangeResponse {
+    pub from_mark: str,
+    pub to_mark: str,
+    pub table_changes: Vec<TableChangeDto>,
+    pub row_diffs: Vec<TableRowDiffDto>,
+    pub error: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ColumnSchemaDto {
+    pub name: str,
+    pub data_type: str,
+    pub nullable: bool,
+    pub default_val: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct IndexSchemaDto {
+    pub name: str,
+    pub definition: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TableSchemaDto {
+    pub name: str,
+    pub columns: Vec<ColumnSchemaDto>,
+    pub indexes: Vec<IndexSchemaDto>,
+}
+
+@derive(std.Json)
+pub struct SchemaResponse {
+    pub mark: str,
+    pub tables: Vec<TableSchemaDto>,
+    pub error: str,
+}
+
 /// Mask any password embedded in a postgres://user:pass@host URL for safe display.
 pub fn redact_pg_url(url: str) -> str {
     let scheme_idx = url.find("://") ?? { return url.clone() }

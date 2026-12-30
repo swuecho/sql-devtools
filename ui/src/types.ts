@@ -116,3 +116,35 @@ export interface RestoreResponse {
   time: string;
   error: string;
 }
+
+export interface DiffRangeResponse {
+  from_mark: string;
+  to_mark: string;
+  table_changes: TableChangeDto[];
+  row_diffs: TableRowDiffDto[];
+  error: string;
+}
+
+export interface ColumnSchemaDto {
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  default_val: string;
+}
+
+export interface IndexSchemaDto {
+  name: string;
+  definition: string;
+}
+
+export interface TableSchemaDto {
+  name: string;
+  columns: ColumnSchemaDto[];
+  indexes: IndexSchemaDto[];
+}
+
+export interface SchemaResponse {
+  mark: string;
+  tables: TableSchemaDto[];
+  error: string;
+}

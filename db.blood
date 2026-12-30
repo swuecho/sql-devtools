@@ -550,3 +550,308 @@ pub fn hydrate_from_history(pg_url: str) -> (Vec<StepDto>, Vec<HistoryEntryDto>)
     }
     (steps, history)
 }
+
+priv fn escape_json_str(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+priv fn row_to_json_obj(columns: [str], row: [Option<str>]) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{")
+    for i in 0u64..columns.len() {
+        if i > 0u64 {
+            b.push_str(", ")
+        }
+        b.push_str("\"${escape_json_str(columns[i])}\": ")
+        if i < row.len() {
+            match row[i] {
+                .None => b.push_str("null")
+                .Some(v) => b.push_str("\"${escape_json_str(v)}\"")
+            }
+        } else {
+            b.push_str("null")
+        }
+    }
+    b.push_str("}")
+    b.to_str() ?? "{}"
+}
+
+priv fn read_table_rows_at(mut conn: pg.Conn, mark: str, table_name: str) -> (Vec<str>, Vec<Vec<Option<str>>>) needs { std.sys.Net, std.sys.Poll } {
+    if mark.len() > 0 && mark != "now" {
+        let as_of_val = as_of_literal(mark)
+        let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => return ([], []), _ => return ([], []) }
+    } else {
+        let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
+    }
+    let ident = quote_table_name(table_name)
+    let res = try { conn.simple_query("SELECT * FROM $ident LIMIT 500")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => return ([], []), _ => return ([], []) }
+    if res.len() == 0 {
+        return ([], [])
+    }
+    let dto = convert_result(res[0])
+    (dto.columns, dto.rows)
+}
+
+priv fn read_table_cols_at(mut conn: pg.Conn, mark: str, table_name: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll } {
+    if mark.len() > 0 && mark != "now" {
+        let as_of_val = as_of_literal(mark)
+        let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => return [], _ => return [] }
+    } else {
+        let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
+    }
+    let parts = table_name.split(".")
+    let schema = if parts.len() == 2 { parts[0].clone() } else { "public" }
+    let tname = if parts.len() == 2 { parts[1].clone() } else { table_name.clone() }
+    let slit = pg.quote_literal(schema) ?? "'public'"
+    let tlit = pg.quote_literal(tname) ?? "'$tname'"
+    let res = try {
+        conn.simple_query("SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = $slit AND table_name = $tlit ORDER BY ordinal_position")?
+    } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => return [], _ => return [] }
+    let out: Vec<str> = []
+    if res.len() == 0 {
+        return out
+    }
+    for row in res[0].rows {
+        let rv = row.view_of()
+        let cn = cell_text_or(rv, 0, "")
+        let dt = cell_text_or(rv, 1, "")
+        out.push("column $cn $dt")
+    }
+    out
+}
+
+priv fn diff_col_lines(before_cols: Vec<str>, after_cols: Vec<str>) -> str {
+    let lines: Vec<str> = []
+    for c in before_cols {
+        if !after_cols.contains(c) {
+            lines.push("- $c")
+        }
+    }
+    for c in after_cols {
+        if !before_cols.contains(c) {
+            lines.push("+ $c")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Compare any two historical points (`from_mark` -> `to_mark`).
+/// When `to_mark` is empty or "now", delegates directly to blood-pg's fast `SHOW CHANGES`.
+pub fn fetch_diff_range(
+    pg_url: str,
+    from_mark: str,
+    to_mark: str,
+) -> (Vec<TableChangeDto>, Vec<TableRowDiffDto>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    if to_mark.len() == 0 || to_mark == "now" {
+        return fetch_changes_on(mut conn, from_mark)?
+    }
+    if from_mark == to_mark {
+        return ([], [])
+    }
+
+    // Use SHOW CHANGES SINCE from_mark to discover candidate touched tables quickly.
+    let empty_hc: Vec<TableChangeDto> = []
+    let empty_hr: Vec<TableRowDiffDto> = []
+    let (head_changes, _) = try { fetch_changes_on(mut conn, from_mark)? } catch { DbError { .. } => (empty_hc, empty_hr) }
+    defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
+
+    let candidates: Vec<str> = []
+    for hc in head_changes {
+        if hc.kind == "table" && !candidates.contains(hc.name) {
+            candidates.push(hc.name.clone())
+        }
+    }
+
+    let table_changes: Vec<TableChangeDto> = []
+    let row_diffs: Vec<TableRowDiffDto> = []
+
+    for tname in candidates {
+        let before_cols = read_table_cols_at(mut conn, from_mark, tname)
+        let after_cols = read_table_cols_at(mut conn, to_mark, tname)
+        let (b_cols, b_rows) = read_table_rows_at(mut conn, from_mark, tname)
+        let (a_cols, a_rows) = read_table_rows_at(mut conn, to_mark, tname)
+
+        let structure = if before_cols.len() == 0 && after_cols.len() > 0 {
+            "created"
+        } else if before_cols.len() > 0 && after_cols.len() == 0 {
+            "dropped"
+        } else {
+            diff_col_lines(before_cols, after_cols)
+        }
+
+        // Key each row by its first column (primary key) when unique, otherwise by full JSON.
+        let before_map: Map<str, str> = Map.new<str, str>()
+        let before_keys: Vec<str> = []
+        for i in 0u64..b_rows.len() {
+            let rv = b_rows[i].view_of()
+            let json = row_to_json_obj(b_cols.view_of(), rv)
+            let pk = if rv.len() > 0 {
+                match rv[0] {
+                    .Some(v) => v.clone()
+                    .None => "row-$i"
+                }
+            } else {
+                "row-$i"
+            }
+            let key = if before_map.contains(pk) { "$pk#$i" } else { pk }
+            before_keys.push(key.clone())
+            before_map.insert(move key, move json)
+        }
+
+        let after_map: Map<str, str> = Map.new<str, str>()
+        let after_keys: Vec<str> = []
+        for i in 0u64..a_rows.len() {
+            let rv = a_rows[i].view_of()
+            let json = row_to_json_obj(a_cols.view_of(), rv)
+            let pk = if rv.len() > 0 {
+                match rv[0] {
+                    .Some(v) => v.clone()
+                    .None => "row-$i"
+                }
+            } else {
+                "row-$i"
+            }
+            let key = if after_map.contains(pk) { "$pk#$i" } else { pk }
+            after_keys.push(key.clone())
+            after_map.insert(move key, move json)
+        }
+
+        let added: i64 = 0i64
+        let removed: i64 = 0i64
+        let changed: i64 = 0i64
+        let diffs: Vec<RowDiffDto> = []
+
+        for k in before_keys {
+            let bjson = before_map.lookup(k) ?? ""
+            match after_map.lookup(k) {
+                .None => {
+                    removed += 1i64
+                    if diffs.len() < 100u64 {
+                        diffs.push(RowDiffDto { change: "removed", before: .Some(bjson), after: .None })
+                    }
+                }
+                .Some(ajson) => {
+                    if bjson != ajson {
+                        changed += 1i64
+                        if diffs.len() < 100u64 {
+                            diffs.push(RowDiffDto { change: "changed", before: .Some(bjson), after: .Some(ajson) })
+                        }
+                    }
+                }
+            }
+        }
+
+        for k in after_keys {
+            if !before_map.contains(k) {
+                added += 1i64
+                if diffs.len() < 100u64 {
+                    let ajson = after_map.lookup(k) ?? ""
+                    diffs.push(RowDiffDto { change: "added", before: .None, after: .Some(ajson) })
+                }
+            }
+        }
+
+        if added > 0i64 || removed > 0i64 || changed > 0i64 || structure.len() > 0 {
+            table_changes.push(TableChangeDto {
+                kind: "table",
+                name: tname.clone(),
+                added,
+                removed,
+                changed,
+                structure,
+            })
+            if diffs.len() > 0 {
+                row_diffs.push(TableRowDiffDto {
+                    table_name: tname.clone(),
+                    rows: diffs,
+                })
+            }
+        }
+    }
+
+    (table_changes, row_diffs)
+}
+
+/// Fetch full table schema (columns + indexes) across all non-system schemas AS OF `mark`.
+pub fn fetch_schema_as_of(pg_url: str, mark: str) -> Vec<TableSchemaDto> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    if mark.len() > 0 && mark != "now" {
+        let as_of_val = as_of_literal(mark)
+        let _ = try { conn.simple_query("SET pgd.as_of = $as_of_val")? } catch { e => fail DbError { message: pg_err_text(e) } }
+    }
+    defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
+
+    let cols_res = try {
+        conn.simple_query("SELECT table_schema, table_name, column_name, data_type, is_nullable, COALESCE(column_default, '') FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_schema, table_name, ordinal_position")?
+    } catch { e => fail DbError { message: pg_err_text(e) } }
+
+    let idx_res = try {
+        conn.simple_query("SELECT schemaname, tablename, indexname, indexdef FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename, indexname")?
+    } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
+
+    let col_map: Map<str, Vec<ColumnSchemaDto>> = Map.new<str, Vec<ColumnSchemaDto>>()
+    let table_order: Vec<str> = []
+
+    if cols_res.len() > 0 {
+        for row in cols_res[0].rows {
+            let rv = row.view_of()
+            let schema = cell_text_or(rv, 0, "public")
+            let tname = cell_text_or(rv, 1, "")
+            if tname.len() == 0 {
+                continue
+            }
+            let full = if schema == "public" { tname } else { "$schema.$tname" }
+            let col = ColumnSchemaDto {
+                name: cell_text_or(rv, 2, ""),
+                data_type: cell_text_or(rv, 3, ""),
+                nullable: cell_text_or(rv, 4, "YES") == "YES",
+                default_val: cell_text_or(rv, 5, ""),
+            }
+            let existing = col_map.lookup(full) ?? []
+            if existing.len() == 0 && !table_order.contains(full) {
+                table_order.push(full.clone())
+            }
+            existing.push(move col)
+            col_map.insert(move full, move existing)
+        }
+    }
+
+    let idx_map: Map<str, Vec<IndexSchemaDto>> = Map.new<str, Vec<IndexSchemaDto>>()
+    if idx_res.len() > 0 {
+        for row in idx_res[0].rows {
+            let rv = row.view_of()
+            let schema = cell_text_or(rv, 0, "public")
+            let tname = cell_text_or(rv, 1, "")
+            if tname.len() == 0 {
+                continue
+            }
+            let full = if schema == "public" { tname } else { "$schema.$tname" }
+            let ix = IndexSchemaDto {
+                name: cell_text_or(rv, 2, ""),
+                definition: cell_text_or(rv, 3, ""),
+            }
+            let existing = idx_map.lookup(full) ?? []
+            existing.push(move ix)
+            idx_map.insert(move full, move ix_list_with(move existing))
+        }
+    }
+
+    let out: Vec<TableSchemaDto> = []
+    for tname in table_order {
+        let cols = col_map.lookup(tname) ?? []
+        let idxs = idx_map.lookup(tname) ?? []
+        out.push(TableSchemaDto {
+            name: tname.clone(),
+            columns: cols,
+            indexes: idxs,
+        })
+    }
+    out
+}
+
+priv fn ix_list_with(move xs: Vec<IndexSchemaDto>) -> Vec<IndexSchemaDto> { xs }

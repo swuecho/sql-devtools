@@ -16,6 +16,7 @@ import {
   ClockCounterClockwiseIcon,
   CodeIcon,
   CopySimpleIcon,
+  DatabaseIcon,
   GitBranchIcon,
   MoonIcon,
   PlayIcon,
@@ -28,15 +29,18 @@ import { DEMO_SCENARIOS, type DemoScenario } from "./demos";
 import { ConnectDialog, ForkDialog, MarkDialog } from "./components/Dialogs";
 import { DiffTab } from "./components/DiffTab";
 import { ResultGrid } from "./components/ResultGrid";
+import { SchemaDrawer } from "./components/SchemaDrawer";
 import { StateTab } from "./components/StateTab";
 import { TimelinePane } from "./components/TimelinePane";
 import type {
   ConnectResponse,
   CreateMarkResponse,
+  DiffRangeResponse,
   DiffResponse,
   HealthResponse,
   QueryAsOfResponse,
   RestoreResponse,
+  SchemaResponse,
   StateResponse,
   StepDto,
   TableChangeDto,
@@ -45,6 +49,7 @@ import type {
 } from "./types";
 import {
   defaultConnName,
+  isStepMark,
   loadSavedConnections,
   redactUrlDisplay,
   saveSavedConnections,
@@ -53,7 +58,7 @@ import {
 } from "./utils";
 
 type InspectorTab = "diff" | "state" | "action";
-type DiffMode = "step" | "cumulative";
+type DiffMode = "step" | "cumulative" | "range";
 
 export function App() {
   const [mode, setMode] = useState<"light" | "dark">(() => {
@@ -83,7 +88,16 @@ export function App() {
   // Diff & As-Of
   const [cumDiff, setCumDiff] = useState<DiffResponse | null>(null);
   const [cumDiffLoading, setCumDiffLoading] = useState<boolean>(false);
+  const [rangeFrom, setRangeFrom] = useState<string>("");
+  const [rangeTo, setRangeTo] = useState<string>("now");
+  const [rangeDiff, setRangeDiff] = useState<DiffRangeResponse | null>(null);
+  const [rangeDiffLoading, setRangeDiffLoading] = useState<boolean>(false);
   const [asOfResult, setAsOfResult] = useState<QueryAsOfResponse | null>(null);
+
+  // Schema drawer
+  const [schemaOpen, setSchemaOpen] = useState<boolean>(false);
+  const [schemaData, setSchemaData] = useState<SchemaResponse | null>(null);
+  const [schemaLoading, setSchemaLoading] = useState<boolean>(false);
 
   // Saved Connections & Dialogs
   const [connectOpen, setConnectOpen] = useState<boolean>(false);
@@ -348,6 +362,69 @@ export function App() {
     };
   }, [selectedStep?.mark, tab, diffMode, steps.length]);
 
+  useEffect(() => {
+    if (!selectedStep?.mark || tab !== "diff" || diffMode !== "range") return;
+    if (!rangeFrom) return;
+    let cancelled = false;
+    setRangeDiffLoading(true);
+    fetch("/api/diff-range", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ from_mark: rangeFrom, to_mark: rangeTo }),
+    })
+      .then((r) => r.json())
+      .then((data: DiffRangeResponse) => {
+        if (!cancelled) setRangeDiff(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setRangeDiff({
+            from_mark: rangeFrom,
+            to_mark: rangeTo,
+            table_changes: [],
+            row_diffs: [],
+            error: String(err),
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRangeDiffLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedStep?.mark, tab, diffMode, rangeFrom, rangeTo, steps.length]);
+
+  useEffect(() => {
+    if (!schemaOpen || !selectedStep?.mark) return;
+    let cancelled = false;
+    setSchemaLoading(true);
+    fetch("/api/schema", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mark: selectedStep.mark }),
+    })
+      .then((r) => r.json())
+      .then((data: SchemaResponse) => {
+        if (!cancelled) setSchemaData(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setSchemaData({
+            mark: selectedStep.mark,
+            tables: [],
+            error: String(err),
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSchemaLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [schemaOpen, selectedStep?.mark, steps.length]);
+
   const handleExec = async () => {
     if (!sql.trim() || busy) return;
     setBusy(true);
@@ -582,14 +659,16 @@ export function App() {
   };
 
   const activeTableChanges: TableChangeDto[] = useMemo(() => {
+    if (diffMode === "range") return rangeDiff?.table_changes ?? [];
     if (diffMode === "cumulative") return cumDiff?.table_changes ?? [];
     return selectedStep?.table_changes ?? [];
-  }, [diffMode, cumDiff, selectedStep]);
+  }, [diffMode, rangeDiff, cumDiff, selectedStep]);
 
   const activeRowDiffs: TableRowDiffDto[] = useMemo(() => {
+    if (diffMode === "range") return rangeDiff?.row_diffs ?? [];
     if (diffMode === "cumulative") return cumDiff?.row_diffs ?? [];
     return selectedStep?.row_diffs ?? [];
-  }, [diffMode, cumDiff, selectedStep]);
+  }, [diffMode, rangeDiff, cumDiff, selectedStep]);
 
   const inspectorTabs = useMemo(
     () => [
@@ -603,12 +682,27 @@ export function App() {
   const diffModeTabs = useMemo(
     () => [
       { value: "step", label: "This Step" },
+      { value: "range", label: "Compare A → B" },
       {
         value: "cumulative",
         label: `Since ${selectedStep?.mark ?? "mark"} → Latest`,
       },
     ],
     [selectedStep?.mark]
+  );
+
+  const openRangeForStep = useCallback(
+    (idx: number) => {
+      if (steps.length === 0) return;
+      let prevIdx = idx - 1;
+      while (prevIdx > 0 && !isStepMark(steps[prevIdx])) {
+        prevIdx -= 1;
+      }
+      const fromIdx = Math.max(0, prevIdx);
+      setRangeFrom(steps[fromIdx]?.mark ?? "");
+      setRangeTo(steps[idx]?.mark ?? "now");
+    },
+    [steps]
   );
 
   const activeConnKey = useMemo(() => {
@@ -776,12 +870,13 @@ export function App() {
           onSelect={(idx, step) => {
             setSelectedIdx(idx);
             setAsOfResult(null);
-            if (
-              step.table_changes.length === 0 &&
-              step.sql.startsWith("-- ") &&
-              idx < steps.length - 1
-            ) {
-              setDiffMode("cumulative");
+            if (step.table_changes.length === 0 && step.sql.startsWith("-- ")) {
+              if (idx > 0) {
+                openRangeForStep(idx);
+                setDiffMode("range");
+              } else if (idx < steps.length - 1) {
+                setDiffMode("cumulative");
+              }
             }
           }}
         />
@@ -806,6 +901,15 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2">
+                <Button
+                  variant={schemaOpen ? "primary" : "secondary"}
+                  size="sm"
+                  onClick={() => setSchemaOpen((v) => !v)}
+                  title="Browse tables, columns, and indexes (click to insert into SQL)"
+                >
+                  <DatabaseIcon size={14} />
+                  Schema
+                </Button>
                 {selectedStep?.mark && (
                   <Button
                     variant="secondary"
@@ -829,6 +933,23 @@ export function App() {
                 </Button>
               </div>
             </div>
+
+            {schemaOpen && (
+              <SchemaDrawer
+                loading={schemaLoading}
+                schema={schemaData}
+                onInsertToken={(token) =>
+                  setSql((prev) =>
+                    prev.length === 0 || /[\s,(]$/.test(prev)
+                      ? `${prev}${token}`
+                      : `${prev} ${token}`
+                  )
+                }
+                onPreviewTable={(tableName) =>
+                  setSql(`SELECT * FROM ${tableName} LIMIT 50;`)
+                }
+              />
+            )}
 
             <textarea
               aria-label="SQL query editor"
@@ -880,7 +1001,13 @@ export function App() {
                   size="sm"
                   tabs={diffModeTabs}
                   value={diffMode}
-                  onValueChange={(v) => setDiffMode(v as DiffMode)}
+                  onValueChange={(v) => {
+                    const next = v as DiffMode;
+                    if (next === "range" && (!rangeFrom || !rangeTo)) {
+                      openRangeForStep(selectedIdx);
+                    }
+                    setDiffMode(next);
+                  }}
                 />
               )}
               {selectedStep?.mark && (
@@ -907,9 +1034,16 @@ export function App() {
             {tab === "diff" && (
               <DiffTab
                 diffMode={diffMode}
-                loading={cumDiffLoading}
+                loading={
+                  diffMode === "range" ? rangeDiffLoading : cumDiffLoading
+                }
                 selectedIdx={selectedIdx}
                 selectedStep={selectedStep}
+                steps={steps}
+                rangeFrom={rangeFrom}
+                rangeTo={rangeTo}
+                onRangeFromChange={setRangeFrom}
+                onRangeToChange={setRangeTo}
                 tableChanges={activeTableChanges}
                 rowDiffs={activeRowDiffs}
               />

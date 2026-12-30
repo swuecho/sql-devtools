@@ -2,7 +2,16 @@
 set -eu
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
-PGD_BIN="${PGD_BIN:-/Users/hwu/dev/blood-pg/build/pgd}"
+PGD_BIN="${PGD_BIN:-}"
+if [ -z "$PGD_BIN" ]; then
+  if command -v pgd >/dev/null 2>&1; then
+    PGD_BIN="$(command -v pgd)"
+  elif [ -x "$DIR/../blood-pg/build/pgd" ]; then
+    PGD_BIN="$DIR/../blood-pg/build/pgd"
+  else
+    PGD_BIN="$DIR/../blood-pg/build/pgd"
+  fi
+fi
 DB_PATH="${DB_PATH:-$DIR/data/playground.db}"
 PG_PORT="${PG_PORT:-5433}"
 HTTP_PORT="${PORT:-8787}"
@@ -68,7 +77,7 @@ mkdir -p "$(dirname "$DB_PATH")"
 
 if [ ! -x "$PGD_BIN" ]; then
   echo "error: blood-pg binary not found at $PGD_BIN" >&2
-  echo "build it first in /Users/hwu/dev/blood-pg via: ./tools/build.sh" >&2
+  echo "set PGD_BIN=/path/to/pgd, put pgd on PATH, or build blood-pg via ./tools/build.sh" >&2
   exit 1
 fi
 
