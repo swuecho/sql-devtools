@@ -1238,23 +1238,14 @@ export function App() {
               )}
             </div>
           </LayerDialog.Body>
-          <LayerDialog.Actions>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setConnectOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
+          <LayerDialog.Actions dismissLabel="Cancel">
+            <LayerDialog.Action
+              loading={busy}
               disabled={busy || !connectUrl.trim()}
               onClick={handleConnect}
             >
-              <PlugsConnectedIcon size={14} />
-              {busy ? "Connecting..." : "Connect & Hydrate History"}
-            </Button>
+              Connect &amp; Hydrate History
+            </LayerDialog.Action>
           </LayerDialog.Actions>
         </LayerDialog.Content>
       </LayerDialog.Root>
