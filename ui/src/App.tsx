@@ -292,7 +292,7 @@ export function App() {
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
   const [tab, setTab] = useState<InspectorTab>("diff");
   const [diffMode, setDiffMode] = useState<DiffMode>("step");
-  const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>("all");
+  const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>("marks");
   const [timelinePage, setTimelinePage] = useState<number>(1);
 
   const [sql, setSql] = useState<string>(
