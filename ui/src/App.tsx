@@ -826,6 +826,7 @@ export function App() {
               <div className="flex items-center gap-2.5">
                 <Input
                   size="sm"
+                  aria-label="Action label"
                   className="w-60"
                   placeholder="Optional action label (e.g. Refund Bob)"
                   value={label}
@@ -1197,74 +1198,64 @@ export function App() {
               Connect to External blood-pg Database
             </span>
           </LayerDialog.Title>
-          <div className="mt-4 space-y-4">
-            <p className="m-0 text-xs leading-relaxed text-kumo-subtle">
-              Point SQL Redux DevTools at any running{" "}
-              <code className="font-mono text-kumo-default">blood-pg</code>{" "}
-              server. Existing commits and{" "}
-              <code className="font-mono text-kumo-default">MARK</code>s are
-              hydrated non-destructively from{" "}
-              <code className="font-mono text-kumo-default">
-                SHOW HISTORY ALL
-              </code>
-              .
-            </p>
-
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-kumo-default">
-                PostgreSQL Connection URL
-              </span>
+          <LayerDialog.Description>
+            Point SQL Redux DevTools at any running blood-pg server. Existing
+            commits and MARKs are hydrated non-destructively from SHOW HISTORY
+            ALL.
+          </LayerDialog.Description>
+          <LayerDialog.Body>
+            <div className="space-y-4">
               <Input
                 size="base"
+                label="PostgreSQL Connection URL"
                 className="font-mono text-xs"
                 value={connectUrl}
                 onChange={(e) => setConnectUrl(e.target.value)}
                 placeholder="postgres://postgres@127.0.0.1:5433/postgres?sslmode=disable"
               />
-            </label>
 
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-kumo-default">
-              <input
-                type="checkbox"
-                checked={connectExternal}
-                onChange={(e) => setConnectExternal(e.target.checked)}
-                className="rounded border-kumo-line"
-              />
-              <span>
-                Safe external mode (hides Reset DB &amp; Demo buttons to prevent
-                accidental table drops)
-              </span>
-            </label>
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-kumo-default">
+                <input
+                  type="checkbox"
+                  checked={connectExternal}
+                  onChange={(e) => setConnectExternal(e.target.checked)}
+                  className="rounded border-kumo-line"
+                />
+                <span>
+                  Safe external mode (hides Reset DB &amp; Demo buttons to prevent
+                  accidental table drops)
+                </span>
+              </label>
 
-            {connectError && (
-              <Banner
-                variant="error"
-                size="sm"
-                icon={<WarningCircleIcon size={16} />}
-                title="Connection Failed"
-                description={connectError}
-              />
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                onClick={() => setConnectOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={busy || !connectUrl.trim()}
-                onClick={handleConnect}
-              >
-                <PlugsConnectedIcon size={14} />
-                {busy ? "Connecting..." : "Connect & Hydrate History"}
-              </Button>
+              {connectError && (
+                <Banner
+                  variant="error"
+                  size="sm"
+                  icon={<WarningCircleIcon size={16} />}
+                  title="Connection Failed"
+                  description={connectError}
+                />
+              )}
             </div>
-          </div>
+          </LayerDialog.Body>
+          <LayerDialog.Actions>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setConnectOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={busy || !connectUrl.trim()}
+              onClick={handleConnect}
+            >
+              <PlugsConnectedIcon size={14} />
+              {busy ? "Connecting..." : "Connect & Hydrate History"}
+            </Button>
+          </LayerDialog.Actions>
         </LayerDialog.Content>
       </LayerDialog.Root>
     </div>
