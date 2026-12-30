@@ -94,6 +94,55 @@ pub fn create_mark(mut conn: pg.Conn, mark: str) -> str needs { std.sys.Net, std
     ""
 }
 
+pub fn create_named_mark(pg_url: str, step_id: u64, name: str) -> StepDto needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+    let ts = create_mark(mut conn, name)?
+    StepDto {
+        id: step_id,
+        mark: name.clone(),
+        is_mark: true,
+        label: "mark: $name",
+        sql: "MARK '$name';",
+        timestamp: ts,
+        duration_ms: 0u64,
+        error: "",
+        results: [],
+        table_changes: [],
+        row_diffs: [],
+    }
+}
+
+pub fn restore_to_file(pg_url: str, target_mark: str, filename: str) -> (str, str) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+    let conn = connect_pg(pg_url)?
+    defer pg.Conn.close(move conn)
+
+    let point_sql = if target_mark.starts_with("at:") {
+        let ts = target_mark[3..].clone()
+        let lit = try { pg.quote_literal(ts)? } catch { e => fail DbError { message: pg_err_text(e) } }
+        "TO $lit"
+    } else if target_mark == "now" || target_mark.len() == 0 {
+        "TO 'now'"
+    } else {
+        let lit = try { pg.quote_literal(target_mark)? } catch { e => fail DbError { message: pg_err_text(e) } }
+        "TO MARK $lit"
+    }
+
+    let sql = if filename.trim().len() > 0 {
+        let flit = try { pg.quote_literal(filename.trim())? } catch { e => fail DbError { message: pg_err_text(e) } }
+        "RESTORE $point_sql INTO $flit"
+    } else {
+        "RESTORE $point_sql"
+    }
+
+    let res = try { conn.simple_query(sql)? } catch { e => fail DbError { message: pg_err_text(e) } }
+    if res.len() > 0 && res[0].rows.len() > 0 {
+        let rv = res[0].rows[0].view_of()
+        return (cell_text_or(rv, 0, ""), cell_text_or(rv, 1, ""))
+    }
+    ("", "")
+}
+
 pub fn fetch_history(pg_url: str) -> Vec<HistoryEntryDto> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
     let conn = connect_pg(pg_url)?
     defer pg.Conn.close(move conn)
@@ -227,6 +276,7 @@ pub fn exec_step(
             return StepDto {
                 id: step_id,
                 mark: "",
+                is_mark: false,
                 label: effective_label,
                 sql: sql.clone(),
                 timestamp: "",
@@ -259,6 +309,7 @@ pub fn exec_step(
     StepDto {
         id: step_id,
         mark,
+        is_mark: true,
         label: effective_label,
         sql: sql.clone(),
         timestamp: ts,
@@ -270,7 +321,15 @@ pub fn exec_step(
     }
 }
 
-pub fn fetch_state_as_of(pg_url: str, mark: str) -> Vec<TableSnapshotDto> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
+/// Lazily fetch all user table names + counts AS OF `mark`, and only query rows for `selected_table`
+/// (defaulting to the first table) with LIMIT/OFFSET pagination.
+pub fn fetch_state_as_of(
+    pg_url: str,
+    mark: str,
+    selected_table: str,
+    limit: u64,
+    offset: u64,
+) -> (Vec<TableMetaDto>, Option<TableSnapshotDto>) needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { DbError } {
     let conn = connect_pg(pg_url)?
     defer pg.Conn.close(move conn)
 
@@ -281,36 +340,72 @@ pub fn fetch_state_as_of(pg_url: str, mark: str) -> Vec<TableSnapshotDto> needs 
     defer { let _ = try { conn.simple_query("RESET pgd.as_of")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed | pg.Error.Protocol(_) => [], _ => [] } }
 
     let tables_res = try {
-        conn.simple_query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")?
+        conn.simple_query("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename")?
     } catch { e => fail DbError { message: pg_err_text(e) } }
 
-    let out: Vec<TableSnapshotDto> = []
+    let metas: Vec<TableMetaDto> = []
     if tables_res.len() == 0 {
-        return out
+        return (metas, .None)
     }
 
     for trow in tables_res[0].rows {
-        let tname = cell_text_or(trow.view_of(), 0, "")
+        let rv = trow.view_of()
+        let schema = cell_text_or(rv, 0, "public")
+        let tname = cell_text_or(rv, 1, "")
         if tname.len() == 0 {
             continue
         }
-        let ident = quote_table_name(tname)
-        let data_res = try {
-            conn.simple_query("SELECT * FROM $ident LIMIT 200")?
-        } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => continue, _ => continue }
-        if data_res.len() > 0 {
-            let dto = convert_result(data_res[0])
-            let count = dto.rows.len()
-            out.push(TableSnapshotDto {
-                name: tname,
-                columns: dto.columns,
-                rows: dto.rows,
-                row_count: count,
-            })
+        let full = if schema == "public" { tname } else { "$schema.$tname" }
+        let ident = quote_table_name(full)
+        let cnt_res = try {
+            conn.simple_query("SELECT count(*) FROM $ident")?
+        } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
+        let cnt: u64 = if cnt_res.len() > 0 && cnt_res[0].rows.len() > 0 {
+            std.num.parse_u64(cell_text_or(cnt_res[0].rows[0].view_of(), 0, "0")) ?? 0u64
+        } else {
+            0u64
+        }
+        metas.push(TableMetaDto { name: full, row_count: cnt })
+    }
+
+    if metas.len() == 0 {
+        return (metas, .None)
+    }
+
+    let target_name = metas[0].name.clone()
+    let total_rows = metas[0].row_count
+    if selected_table.len() > 0 {
+        for m in metas {
+            if m.name == selected_table {
+                target_name = m.name.clone()
+                total_rows = m.row_count
+                break
+            }
         }
     }
 
-    out
+    let eff_limit = if limit == 0u64 { 50u64 } else if limit > 500u64 { 500u64 } else { limit }
+    let ident = quote_table_name(target_name)
+    let data_res = try {
+        conn.simple_query("SELECT * FROM $ident LIMIT $eff_limit OFFSET $offset")?
+    } catch { e => fail DbError { message: pg_err_text(e) } }
+
+    if data_res.len() == 0 {
+        return (metas, .None)
+    }
+
+    let dto = convert_result(data_res[0])
+    let page_count = dto.rows.len()
+    let snap = TableSnapshotDto {
+        name: target_name,
+        columns: dto.columns,
+        rows: dto.rows,
+        row_count: page_count,
+        total_rows,
+        limit: eff_limit,
+        offset,
+    }
+    (metas, .Some(snap))
 }
 
 pub fn query_as_of(pg_url: str, mark: str, sql: str) -> QueryAsOfResponse needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
@@ -365,13 +460,16 @@ pub fn reset_database(pg_url: str, drop_tables: bool, mark_name: str) -> StepDto
 
     if drop_tables {
         let tables_res = try {
-            conn.simple_query("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")?
+            conn.simple_query("SELECT schemaname, tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema') ORDER BY schemaname, tablename")?
         } catch { e => fail DbError { message: pg_err_text(e) } }
         if tables_res.len() > 0 {
             for trow in tables_res[0].rows {
-                let tname = cell_text_or(trow.view_of(), 0, "")
+                let rv = trow.view_of()
+                let schema = cell_text_or(rv, 0, "public")
+                let tname = cell_text_or(rv, 1, "")
                 if tname.len() > 0 {
-                    let ident = quote_table_name(tname)
+                    let full = if schema == "public" { tname } else { "$schema.$tname" }
+                    let ident = quote_table_name(full)
                     let _ = try { conn.simple_query("DROP TABLE IF EXISTS $ident CASCADE")? } catch { pg.Error.Server(_) | pg.Error.Io(_) | pg.Error.Closed => [], _ => [] }
                 }
             }
@@ -382,6 +480,7 @@ pub fn reset_database(pg_url: str, drop_tables: bool, mark_name: str) -> StepDto
     StepDto {
         id: 0u64,
         mark: mark_name.clone(),
+        is_mark: true,
         label: "@@INIT",
         sql: "-- Initial database baseline",
         timestamp: ts,
@@ -399,21 +498,22 @@ pub fn hydrate_from_history(pg_url: str) -> (Vec<StepDto>, Vec<HistoryEntryDto>)
     let steps: Vec<StepDto> = []
     let idx: u64 = 0u64
     for h in history {
-        let ref_key = if h.mark.len() > 0 {
+        let is_m = h.mark.len() > 0
+        let ref_key = if is_m {
             h.mark.clone()
         } else {
             "at:${h.time}"
         }
         let label = if h.event == "begins" {
             "@@BEGINS"
-        } else if h.mark.len() > 0 {
+        } else if is_m {
             "mark: ${h.mark}"
         } else {
             "commit @ ${h.time}"
         }
         let sql_note = if h.event == "begins" {
             "-- Database history begins at ${h.time}"
-        } else if h.mark.len() > 0 {
+        } else if is_m {
             "-- External MARK '${h.mark}' at ${h.time}"
         } else {
             "-- External commit at ${h.time}"
@@ -421,6 +521,7 @@ pub fn hydrate_from_history(pg_url: str) -> (Vec<StepDto>, Vec<HistoryEntryDto>)
         steps.push(StepDto {
             id: idx,
             mark: ref_key,
+            is_mark: is_m,
             label,
             sql: sql_note,
             timestamp: h.time.clone(),
@@ -436,6 +537,7 @@ pub fn hydrate_from_history(pg_url: str) -> (Vec<StepDto>, Vec<HistoryEntryDto>)
         steps.push(StepDto {
             id: 0u64,
             mark: "now",
+            is_mark: true,
             label: "@@NOW",
             sql: "-- Connected to database (no prior history recorded yet)",
             timestamp: "",

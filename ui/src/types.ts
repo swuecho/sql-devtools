@@ -28,6 +28,7 @@ export interface TableRowDiffDto {
 export interface StepDto {
   id: number;
   mark: string;
+  is_mark?: boolean;
   label: string;
   sql: string;
   timestamp: string;
@@ -44,11 +45,19 @@ export interface HistoryEntryDto {
   mark: string;
 }
 
+export interface TableMetaDto {
+  name: string;
+  row_count: number;
+}
+
 export interface TableSnapshotDto {
   name: string;
   columns: string[];
   rows: (string | null)[][];
   row_count: number;
+  total_rows: number;
+  limit: number;
+  offset: number;
 }
 
 export interface TimelineResponse {
@@ -60,7 +69,8 @@ export interface TimelineResponse {
 
 export interface StateResponse {
   mark: string;
-  tables: TableSnapshotDto[];
+  tables: TableMetaDto[];
+  active_table: TableSnapshotDto | null;
   error: string;
 }
 
@@ -91,5 +101,18 @@ export interface ConnectResponse {
   is_external: boolean;
   steps: StepDto[];
   history: HistoryEntryDto[];
+  error: string;
+}
+
+export interface CreateMarkResponse {
+  ok: boolean;
+  step: StepDto;
+  error: string;
+}
+
+export interface RestoreResponse {
+  ok: boolean;
+  file: string;
+  time: string;
   error: string;
 }

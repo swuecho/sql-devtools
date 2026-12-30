@@ -35,6 +35,7 @@ pub struct TableRowDiffDto {
 pub struct StepDto {
     pub id: u64,
     pub mark: str,
+    pub is_mark: bool = true,
     pub label: str,
     pub sql: str,
     pub timestamp: str,
@@ -53,11 +54,20 @@ pub struct HistoryEntryDto {
 }
 
 @derive(std.Json, Eq, Show)
+pub struct TableMetaDto {
+    pub name: str,
+    pub row_count: u64,
+}
+
+@derive(std.Json, Eq, Show)
 pub struct TableSnapshotDto {
     pub name: str,
     pub columns: Vec<str>,
     pub rows: Vec<Vec<Option<str>>>,
     pub row_count: u64,
+    pub total_rows: u64,
+    pub limit: u64,
+    pub offset: u64,
 }
 
 @derive(std.Json)
@@ -77,9 +87,18 @@ pub struct TimelineResponse {
 }
 
 @derive(std.Json)
+pub struct StateRequest {
+    pub mark: str,
+    pub table: str = "",
+    pub limit: u64 = 50u64,
+    pub offset: u64 = 0u64,
+}
+
+@derive(std.Json)
 pub struct StateResponse {
     pub mark: str,
-    pub tables: Vec<TableSnapshotDto>,
+    pub tables: Vec<TableMetaDto>,
+    pub active_table: Option<TableSnapshotDto>,
     pub error: str,
 }
 
@@ -143,6 +162,48 @@ pub struct MarkRequest {
     pub mark: str,
 }
 
+@derive(std.Json)
+pub struct CreateMarkRequest {
+    pub name: str,
+}
+
+@derive(std.Json)
+pub struct CreateMarkResponse {
+    pub ok: bool,
+    pub step: StepDto,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct RestoreRequest {
+    pub mark: str,
+    pub filename: str = "",
+}
+
+@derive(std.Json)
+pub struct RestoreResponse {
+    pub ok: bool,
+    pub file: str,
+    pub time: str,
+    pub error: str,
+}
+
+/// Mask any password embedded in a postgres://user:pass@host URL for safe display.
+pub fn redact_pg_url(url: str) -> str {
+    let scheme_idx = url.find("://") ?? { return url.clone() }
+    let after_scheme = scheme_idx + 3u64
+    let at_idx = url.find_from("@", after_scheme) ?? { return url.clone() }
+    let slash_idx = url.find_from("/", after_scheme) ?? url.len()
+    if at_idx >= slash_idx {
+        return url.clone()
+    }
+    let colon_idx = url.find_from(":", after_scheme) ?? { return url.clone() }
+    if colon_idx >= at_idx {
+        return url.clone()
+    }
+    "${url[..colon_idx + 1u64]}****${url[at_idx..]}"
+}
+
 /// Produce a short human-readable action label from a SQL string when no label is supplied.
 pub fn summarize_sql(sql: str) -> str {
     let lines = sql.lines()
@@ -167,4 +228,9 @@ test "summarize_sql picks first non-comment line and truncates cleanly" {
     let s = summarize_sql(long_sql)
     assert s.ends_with("...")
     assert s.len() <= 56
+}
+
+test "redact_pg_url masks password while preserving host and query" {
+    assert redact_pg_url("postgres://hwu:secret123@127.0.0.1:5434/stock?sslmode=disable") == "postgres://hwu:****@127.0.0.1:5434/stock?sslmode=disable"
+    assert redact_pg_url("postgres://postgres@127.0.0.1:5433/postgres") == "postgres://postgres@127.0.0.1:5433/postgres"
 }
