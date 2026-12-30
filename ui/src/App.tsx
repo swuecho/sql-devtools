@@ -49,6 +49,15 @@ import type {
 type InspectorTab = "diff" | "state" | "action";
 type DiffMode = "step" | "cumulative";
 
+const TIMELINE_PAGE_SIZE = 25;
+
+function formatStepTime(ts: string): string {
+  if (!ts) return "";
+  // e.g. "2026-12-30 12:30:53.436317+00" -> "12:30:53"
+  const m = ts.match(/\b(\d{2}:\d{2}:\d{2})/);
+  return m ? m[1] : ts.slice(0, 19);
+}
+
 function parseJsonObj(raw: string | null): Record<string, unknown> | null {
   if (!raw) return null;
   try {
@@ -251,10 +260,42 @@ export function App() {
   const [connectExternal, setConnectExternal] = useState<boolean>(true);
   const [connectError, setConnectError] = useState<string>("");
   const [syncing, setSyncing] = useState<boolean>(false);
+  const [timelinePage, setTimelinePage] = useState<number>(1);
 
   const isExternal = health?.is_external ?? false;
   const selectedStep = steps[selectedIdx] ?? null;
   const isHistorical = steps.length > 0 && selectedIdx < steps.length - 1;
+
+  // Descending order (newest first) + pagination
+  const descSteps = useMemo(
+    () =>
+      steps
+        .map((step, idx) => ({ step, idx }))
+        .reverse(),
+    [steps]
+  );
+
+  const totalTimelinePages = Math.max(
+    1,
+    Math.ceil(descSteps.length / TIMELINE_PAGE_SIZE)
+  );
+
+  const pagedSteps = useMemo(() => {
+    const safePage = Math.min(timelinePage, totalTimelinePages);
+    const start = (safePage - 1) * TIMELINE_PAGE_SIZE;
+    return descSteps.slice(start, start + TIMELINE_PAGE_SIZE);
+  }, [descSteps, timelinePage, totalTimelinePages]);
+
+  // Keep selected step visible on the active timeline page when scrubbing
+  useEffect(() => {
+    if (steps.length === 0) {
+      setTimelinePage(1);
+      return;
+    }
+    const descPos = steps.length - 1 - selectedIdx;
+    const targetPage = Math.floor(descPos / TIMELINE_PAGE_SIZE) + 1;
+    setTimelinePage(Math.min(Math.max(1, targetPage), totalTimelinePages));
+  }, [selectedIdx, steps.length, totalTimelinePages]);
 
   const toggleTheme = () => {
     const next = mode === "dark" ? "light" : "dark";
@@ -698,7 +739,7 @@ export function App() {
         {/* Left: Action Timeline */}
         <aside className="flex min-h-0 flex-col border-b border-kumo-line bg-kumo-base lg:border-r lg:border-b-0">
           <div className="flex items-center justify-between border-b border-kumo-line px-3.5 py-2.5 text-[11px] font-semibold tracking-wider text-kumo-subtle uppercase">
-            <span>Action Timeline</span>
+            <span>Action Timeline (Newest ↓)</span>
             <span className="tabular-nums">{steps.length} steps</span>
           </div>
 
@@ -764,12 +805,13 @@ export function App() {
             />
           </div>
 
-          {/* Step List */}
+          {/* Step List (Descending Time, Paginated) */}
           <div className="flex-1 space-y-1 overflow-y-auto p-2">
-            {steps.map((step, idx) => {
+            {pagedSteps.map(({ step, idx }) => {
               const counts = summarizeStepCounts(step);
               const isActive = idx === selectedIdx;
               const isFuture = idx > selectedIdx;
+              const shortTime = formatStepTime(step.timestamp);
               return (
                 <button
                   key={`${step.mark}-${idx}`}
@@ -796,11 +838,14 @@ export function App() {
                       #{idx} {step.label}
                     </span>
                     <span className="shrink-0 font-mono text-[10px] text-kumo-subtle tabular-nums">
-                      {idx > 0 ? `${step.duration_ms}ms` : "init"}
+                      {shortTime || (idx > 0 ? `${step.duration_ms}ms` : "init")}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     <Badge variant="secondary">{step.mark}</Badge>
+                    {idx > 0 && step.duration_ms > 0 && (
+                      <Badge variant="secondary">{step.duration_ms}ms</Badge>
+                    )}
                     {counts.ddl > 0 && <Badge variant="purple">DDL</Badge>}
                     {counts.added > 0 && (
                       <Badge variant="success">+{counts.added}</Badge>
@@ -816,6 +861,36 @@ export function App() {
               );
             })}
           </div>
+
+          {/* Pagination Footer */}
+          {totalTimelinePages > 1 && (
+            <div className="flex items-center justify-between gap-2 border-t border-kumo-line bg-kumo-canvas/60 px-3 py-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={timelinePage <= 1}
+                onClick={() => setTimelinePage((p) => Math.max(1, p - 1))}
+              >
+                <CaretLeftIcon size={13} />
+                Prev
+              </Button>
+              <span className="font-mono text-[11px] text-kumo-subtle tabular-nums">
+                Page {Math.min(timelinePage, totalTimelinePages)} /{" "}
+                {totalTimelinePages}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={timelinePage >= totalTimelinePages}
+                onClick={() =>
+                  setTimelinePage((p) => Math.min(totalTimelinePages, p + 1))
+                }
+              >
+                Next
+                <CaretRightIcon size={13} />
+              </Button>
+            </div>
+          )}
         </aside>
 
         {/* Right: SQL Editor + Inspector */}
