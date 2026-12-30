@@ -165,55 +165,101 @@ layer DevToolsState.Live(
     }
 }
 
-const ROUTE_HEALTH: u32 = 1u32
-const ROUTE_TIMELINE: u32 = 2u32
-const ROUTE_EXEC: u32 = 3u32
-const ROUTE_STATE_GET: u32 = 4u32
-const ROUTE_DIFF_GET: u32 = 5u32
-const ROUTE_QUERY_AS_OF: u32 = 6u32
-const ROUTE_RESET: u32 = 7u32
-const ROUTE_OPTIONS_API: u32 = 8u32
-const ROUTE_INDEX: u32 = 9u32
-const ROUTE_STATIC: u32 = 10u32
-const ROUTE_CONNECT: u32 = 11u32
-const ROUTE_SYNC: u32 = 12u32
-const ROUTE_STATE_POST: u32 = 13u32
-const ROUTE_DIFF_POST: u32 = 14u32
-const ROUTE_MARK: u32 = 15u32
-const ROUTE_RESTORE: u32 = 16u32
+@derive(Copy, Eq, Show)
+enum Route {
+    Health,
+    Timeline,
+    Exec,
+    StateGet,
+    StatePost,
+    DiffGet,
+    DiffPost,
+    QueryAsOf,
+    Reset,
+    Connect,
+    Sync,
+    Mark,
+    Restore,
+    OptionsApi,
+    Index,
+    Static,
+}
+
+fn Route.id(r: Route) -> u32 {
+    match r {
+        .Health => 1u32
+        .Timeline => 2u32
+        .Exec => 3u32
+        .StateGet => 4u32
+        .DiffGet => 5u32
+        .QueryAsOf => 6u32
+        .Reset => 7u32
+        .OptionsApi => 8u32
+        .Index => 9u32
+        .Static => 10u32
+        .Connect => 11u32
+        .Sync => 12u32
+        .StatePost => 13u32
+        .DiffPost => 14u32
+        .Mark => 15u32
+        .Restore => 16u32
+    }
+}
+
+fn Route.from_id(id: u32) -> Option<Route> {
+    match id {
+        1u32 => .Some(.Health)
+        2u32 => .Some(.Timeline)
+        3u32 => .Some(.Exec)
+        4u32 => .Some(.StateGet)
+        5u32 => .Some(.DiffGet)
+        6u32 => .Some(.QueryAsOf)
+        7u32 => .Some(.Reset)
+        8u32 => .Some(.OptionsApi)
+        9u32 => .Some(.Index)
+        10u32 => .Some(.Static)
+        11u32 => .Some(.Connect)
+        12u32 => .Some(.Sync)
+        13u32 => .Some(.StatePost)
+        14u32 => .Some(.DiffPost)
+        15u32 => .Some(.Mark)
+        16u32 => .Some(.Restore)
+        _ => .None
+    }
+}
 
 layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/api/health", ROUTE_HEALTH)?
-        b.add(.Get, "/api/timeline", ROUTE_TIMELINE)?
-        b.add(.Post, "/api/exec", ROUTE_EXEC)?
-        b.add(.Get, "/api/state/{mark}", ROUTE_STATE_GET)?
-        b.add(.Post, "/api/state", ROUTE_STATE_POST)?
-        b.add(.Get, "/api/diff/{mark}", ROUTE_DIFF_GET)?
-        b.add(.Post, "/api/diff", ROUTE_DIFF_POST)?
-        b.add(.Post, "/api/query-as-of", ROUTE_QUERY_AS_OF)?
-        b.add(.Post, "/api/reset", ROUTE_RESET)?
-        b.add(.Post, "/api/connect", ROUTE_CONNECT)?
-        b.add(.Post, "/api/sync", ROUTE_SYNC)?
-        b.add(.Post, "/api/mark", ROUTE_MARK)?
-        b.add(.Post, "/api/restore", ROUTE_RESTORE)?
-        b.add(.Options, "/api/*rest", ROUTE_OPTIONS_API)?
-        b.add(.Get, "/", ROUTE_INDEX)?
-        b.add(.Get, "/assets/*path", ROUTE_STATIC)?
+        b.add(.Get, "/api/health", Route.Health.id())?
+        b.add(.Get, "/api/timeline", Route.Timeline.id())?
+        b.add(.Post, "/api/exec", Route.Exec.id())?
+        b.add(.Get, "/api/state/{mark}", Route.StateGet.id())?
+        b.add(.Post, "/api/state", Route.StatePost.id())?
+        b.add(.Get, "/api/diff/{mark}", Route.DiffGet.id())?
+        b.add(.Post, "/api/diff", Route.DiffPost.id())?
+        b.add(.Post, "/api/query-as-of", Route.QueryAsOf.id())?
+        b.add(.Post, "/api/reset", Route.Reset.id())?
+        b.add(.Post, "/api/connect", Route.Connect.id())?
+        b.add(.Post, "/api/sync", Route.Sync.id())?
+        b.add(.Post, "/api/mark", Route.Mark.id())?
+        b.add(.Post, "/api/restore", Route.Restore.id())?
+        b.add(.Options, "/api/*rest", Route.OptionsApi.id())?
+        b.add(.Get, "/", Route.Index.id())?
+        b.add(.Get, "/assets/*path", Route.Static.id())?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) {
             return cors_headers(answer)
         }
-        let route = req.route_id()
-        if route == ROUTE_OPTIONS_API {
-            return cors_headers(http.Response.no_content())
+        let .Some(route) = Route.from_id(req.route_id()) else {
+            return json_err(404u16, "not_found", "Unknown route")
         }
         let url = DevToolsState.pg_url()
         let safe_url = redact_pg_url(url)
         match route {
-            1u32 => {
+            .OptionsApi => cors_headers(http.Response.no_content())
+            .Health => {
                 let steps = DevToolsState.get_steps()
                 json_ok(HealthResponse {
                     ok: true,
@@ -222,7 +268,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                     is_external: DevToolsState.is_external(),
                 })
             }
-            2u32 => {
+            .Timeline => {
                 let steps = DevToolsState.get_steps()
                 let history = try { fetch_history(url)? } catch { DbError { .. } => [] }
                 json_ok(TimelineResponse {
@@ -232,7 +278,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                     is_external: DevToolsState.is_external(),
                 })
             }
-            3u32 => {
+            .Exec => {
                 let body = try { req.json<ExecRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"sql\": \"...\" }")
                 }
@@ -251,14 +297,14 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(reply)
             }
-            4u32 => {
+            .StateGet => {
                 let mark = req.param(0u64) ?? "now"
                 let (tables, active) = try { fetch_state_as_of(url, mark, "", 50u64, 0u64)? } catch {
                     e => return json_ok(StateResponse { mark, tables: [], active_table: .None, error: e.message })
                 }
                 json_ok(StateResponse { mark, tables, active_table: active, error: "" })
             }
-            13u32 => {
+            .StatePost => {
                 let body = try { req.json<StateRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\" }")
                 }
@@ -269,7 +315,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(StateResponse { mark: body.mark, tables, active_table: active, error: "" })
             }
-            5u32 => {
+            .DiffGet => {
                 let mark = req.param(0u64) ?? ""
                 if mark.len() == 0 {
                     return json_err(400u16, "missing_mark", "Mark name is required")
@@ -279,7 +325,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(DiffResponse { mark, table_changes, row_diffs, error: "" })
             }
-            14u32 => {
+            .DiffPost => {
                 let body = try { req.json<MarkRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\" }")
                 }
@@ -292,14 +338,14 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(DiffResponse { mark, table_changes, row_diffs, error: "" })
             }
-            6u32 => {
+            .QueryAsOf => {
                 let body = try { req.json<QueryAsOfRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\", \"sql\": \"...\" }")
                 }
                 let resp = query_as_of(url, body.mark, body.sql)
                 json_ok(resp)
             }
-            7u32 => {
+            .Reset => {
                 let body = try { req.json<ResetRequest>()? } catch {
                     http.Answered { .. } => ResetRequest {}
                 }
@@ -314,7 +360,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 DevToolsState.reset_with(move step)
                 json_ok(ResetResponse { ok: true, step: reply })
             }
-            11u32 => {
+            .Connect => {
                 let body = try { req.json<ConnectRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"pg_url\": \"postgres://...\" }")
                 }
@@ -344,7 +390,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                     error: "",
                 })
             }
-            12u32 => {
+            .Sync => {
                 let (incoming, history) = try { hydrate_from_history(url)? } catch {
                     e => return json_err(500u16, "sync_error", e.message)
                 }
@@ -356,7 +402,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                     is_external: DevToolsState.is_external(),
                 })
             }
-            15u32 => {
+            .Mark => {
                 let body = try { req.json<CreateMarkRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"name\": \"...\" }")
                 }
@@ -388,7 +434,7 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 DevToolsState.push_step(move step)
                 json_ok(CreateMarkResponse { ok: true, step: reply, error: "" })
             }
-            16u32 => {
+            .Restore => {
                 let body = try { req.json<RestoreRequest>()? } catch {
                     http.Answered { .. } => return json_err(400u16, "bad_request", "Expected JSON body { \"mark\": \"...\", \"filename\": \"...\" }")
                 }
@@ -397,18 +443,32 @@ layer App.Server: http.App needs { DevToolsState, std.sys.Fs, std.sys.Net, std.s
                 }
                 json_ok(RestoreResponse { ok: true, file, time: ts, error: "" })
             }
-            9u32 => {
+            .Index => {
                 let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
                 http.serve_file(root, "/index.html", req)
             }
-            10u32 => {
+            .Static => {
                 let p = req.param(0u64) ?? ""
                 let root = std.path.OsPath.from_str(DevToolsState.ui_dir())
                 http.serve_file(root, "/assets/$p", req)
             }
-            _ => json_err(404u16, "not_found", "Unknown route")
         }
     }
+}
+
+test "Route.id and Route.from_id round-trip uniquely" {
+    let all: Vec<Route> = [
+        .Health, .Timeline, .Exec, .StateGet, .StatePost, .DiffGet, .DiffPost,
+        .QueryAsOf, .Reset, .Connect, .Sync, .Mark, .Restore, .OptionsApi,
+        .Index, .Static,
+    ]
+    let seen: Set<u32> = Set.new<u32>()
+    for r in all {
+        let id = r.id()
+        assert seen.insert(id)
+        assert Route.from_id(id) == .Some(r)
+    }
+    assert Route.from_id(999u32) == .None
 }
 
 pub fn main() -> u8 {
